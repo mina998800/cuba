@@ -36,6 +36,10 @@ module.exports = async function handler(req, res) {
     email = { ok: false, error: String(e && e.message || e) };
   }
 
+  // نسجل حالة الإيميل على الأوردر عشان تظهر في لوحة صاحب المطعم
+  order.email = email.ok ? 'sent' : (email.skipped || 'failed');
+  try { await lib.updateOrder(order); } catch (e) { /* الأوردر متسجل أصلًا */ }
+
   return lib.json(res, 200, {
     ok: true,
     id: order.id,

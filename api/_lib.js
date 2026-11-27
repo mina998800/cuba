@@ -23,8 +23,17 @@ async function saveOrder(order) {
     await kv('set/order:' + order.id + '/' + encodeURIComponent(JSON.stringify(order)));
     await kv('lpush/orders/' + order.id);
   } else {
+    if (!mem.orders.has(order.id)) mem.ids.unshift(order.id);
     mem.orders.set(order.id, order);
-    mem.ids.unshift(order.id);
+  }
+}
+
+// تحديث أوردر موجود من غير تكراره في القايمة
+async function updateOrder(order) {
+  if (hasKV) {
+    await kv('set/order:' + order.id + '/' + encodeURIComponent(JSON.stringify(order)));
+  } else {
+    mem.orders.set(order.id, order);
   }
 }
 
@@ -157,30 +166,45 @@ function buildOrder(body) {
   };
 }
 
-// ---------- إيميل صاحب المطعم (FormSubmit — من غير حساب ولا مفاتيح) ----------
-// أول أوردر حقيقي هيوصلك إيميل تفعيل من FormSubmit مرة واحدة، دوس Activate وبعدها كل الأوردرات توصلك.
+// ---------- إيميل صاحب المطعم (EmailJS — يبعت من جيميل صاحب المطعم نفسه) ----------
+// الإعداد (خطوة واحدة من صاحب المطعم، شرحها في README):
+//   يعمل حساب مجاني على emailjs.com بجيميله، يضيف خدمة Gmail، يعمل قالب فيه
+//   {{subject}} و {{message}}، ويحط القيم التلاتة هنا أو في Environment Variables على Vercel.
+// القيم دي عامة بطبيعتها (Public Key) ومش سرية — EmailJS مصمم كده.
+const EMAILJS_SERVICE_ID = process.env.EMAILJS_SERVICE_ID || 'YOUR_SERVICE_ID';
+const EMAILJS_TEMPLATE_ID = process.env.EMAILJS_TEMPLATE_ID || 'YOUR_TEMPLATE_ID';
+const EMAILJS_PUBLIC_KEY = process.env.EMAILJS_PUBLIC_KEY || 'YOUR_PUBLIC_KEY';
+
 async function sendOwnerEmail(order, baseUrl) {
-  if (process.env.CUBA_NO_EMAIL === '1') return { ok: false, skipped: true };
+  if (process.env.CUBA_NO_EMAIL === '1') return { ok: false, skipped: 'disabled' };
+  if (EMAILJS_SERVICE_ID === 'YOUR_SERVICE_ID' || EMAILJS_TEMPLATE_ID === 'YOUR_TEMPLATE_ID' || EMAILJS_PUBLIC_KEY === 'YOUR_PUBLIC_KEY') {
+    return { ok: false, skipped: 'not-configured' };
+  }
   const confirmUrl = baseUrl + '/api/confirm?id=' + encodeURIComponent(order.id) + '&key=' + encodeURIComponent(OWNER_KEY);
-  const trackUrl = baseUrl + '/owner.html?key=' + encodeURIComponent(OWNER_KEY);
+  const panelUrl = baseUrl + '/owner.html?key=' + encodeURIComponent(OWNER_KEY);
   const rows = order.lines.map((l) => `${l.qty} × ${l.label} = ${l.total} جنيه`).join('\n');
   const message =
     `أوردر جديد ${order.id}\n\n` +
     `الاسم: ${order.customer.name}\nالموبايل: 0${order.customer.phone}\nالعنوان: ${order.customer.address}\n` +
     (order.customer.notes ? `ملاحظات: ${order.customer.notes}\n` : '') +
-    `\nالأصناف:\n${rows}\n\nالإجمالي: ${order.total} جنيه\n\n` +
-    `تأكيد الأوردر من هنا: ${confirmUrl}\n\nلوحة الأوردرات: ${trackUrl}\n`;
-  const r = await fetch('https://formsubmit.co/ajax/' + encodeURIComponent(OWNER_EMAIL), {
+    `\nالأصناف:\n${rows}\n\nالإجمالي: ${order.total} جنيه (كاش عند الاستلام)\n\n` +
+    `تأكيد الأوردر من هنا: ${confirmUrl}\n\nلوحة الأوردرات: ${panelUrl}\n`;
+  const r = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      _subject: `أوردر جديد ${order.id} — كوبا برجر (${order.total} جنيه)`,
-      _captcha: 'false',
-      message,
+      service_id: EMAILJS_SERVICE_ID,
+      template_id: EMAILJS_TEMPLATE_ID,
+      user_id: EMAILJS_PUBLIC_KEY,
+      template_params: {
+        subject: `أوردر جديد ${order.id} — كوبا برجر (${order.total} جنيه)`,
+        message,
+      },
     }),
   });
-  const j = await r.json().catch(() => ({}));
-  return { ok: r.ok, response: j };
+  if (r.ok) return { ok: true };
+  const t = await r.text().catch(() => '');
+  return { ok: false, status: r.status, response: t.slice(0, 200) };
 }
 
 function json(res, code, obj) {
@@ -197,5 +221,5 @@ module.exports = {
   MENU, OWNER_EMAIL, OWNER_KEY, hasKV,
   saveOrder, getOrder, listOrders, listOrdersByPhone,
   normalizePhone, isValidEgyptianPhone, rateLimitOk,
-  buildOrder, sendOwnerEmail, json, clientIp,
+  buildOrder, sendOwnerEmail, json, clientIp, updateOrder,
 };

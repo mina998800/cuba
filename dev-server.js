@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = __dirname;
+const STATIC = fs.existsSync(path.join(ROOT, 'dist', 'index.html')) ? path.join(ROOT, 'dist') : ROOT;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.jpg': 'image/jpeg', '.png': 'image/png', '.json': 'application/json' };
 
 const server = http.createServer(async (req, res) => {
@@ -27,8 +28,8 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  let p = path.join(ROOT, u.pathname === '/' ? 'index.html' : u.pathname);
-  if (!p.startsWith(ROOT)) { res.statusCode = 403; return res.end(); }
+  let p = path.join(STATIC, u.pathname === '/' ? 'index.html' : u.pathname);
+  if (!p.startsWith(STATIC)) { res.statusCode = 403; return res.end(); }
   fs.readFile(p, (err, data) => {
     if (err) { res.statusCode = 404; return res.end('not found'); }
     res.setHeader('Content-Type', MIME[path.extname(p)] || 'application/octet-stream');
