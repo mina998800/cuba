@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>كوبا برجر — اطلب أونلاين</title>
+<link rel="icon" href="assets/logo.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <img src="assets/logo.jpg" alt="Cuba Burger">
+  <div class="brand">كوبا برجر<small>CUBA BURGER</small></div>
+  <nav>
+    <a href="#menu" class="active" id="nav-menu">المنيو</a>
+    <a href="#track" id="nav-track">تتبع طلبك</a>
+  </nav>
+</header>
+
+<div id="demo-banner" class="demo-banner" style="display:none"></div>
+
+<!-- صفحة المنيو -->
+<main id="view-menu">
+  <section class="hero">
+    <img class="logo" src="assets/logo.jpg" alt="Cuba Burger">
+    <h1>كوبا برجر</h1>
+    <p>برجر ونودلز على الأصول 🔥 اطلب أونلاين ووصلنا لحد باب البيت</p>
+  </section>
+  <div class="cats" id="cats"></div>
+  <div class="menu" id="menu"></div>
+</main>
+
+<!-- صفحة المتابعة -->
+<main id="view-track" class="page" style="display:none">
+  <h1 class="pg">تتبع طلبك</h1>
+  <div class="field">
+    <label>رقم الموبايل اللي اتطلب بيه</label>
+    <input id="track-phone" type="tel" inputmode="numeric" placeholder="01xxxxxxxxx" maxlength="14">
+    <div class="hint">من غير كلمة سر — بنعرضلك كل طلبات الرقم ده</div>
+  </div>
+  <button class="big-btn gold" id="track-go">شوف طلباتي</button>
+  <div id="track-results" style="margin-top:20px"></div>
+</main>
+
+<!-- زرار السلة -->
+<button class="cart-fab" id="cart-fab">
+  <span>🛒 السلة<span class="count" id="cart-count">0</span></span>
+  <span id="cart-total">0 جنيه</span>
+</button>
+
+<!-- مودال الصنف -->
+<div class="overlay" id="overlay"></div>
+<div class="sheet" id="item-sheet">
+  <div class="grab"></div>
+  <h2 id="is-name"></h2>
+  <p class="sub" id="is-desc"></p>
+  <div class="opt-group" id="is-size-group" style="display:none">
+    <label>الحجم</label>
+    <div class="size-row">
+      <button id="is-size-m" type="button"></button>
+      <button id="is-size-l" type="button"></button>
+    </div>
+  </div>
+  <div class="opt-group" id="is-addons-group" style="display:none">
+    <label>إضافات (اختياري)</label>
+    <div class="checks" id="is-addons"></div>
+  </div>
+  <div class="qty-row">
+    <button id="is-minus" type="button">−</button>
+    <span id="is-qty">1</span>
+    <button id="is-plus" type="button">+</button>
+  </div>
+  <button class="big-btn" id="is-add">ضيف للسلة — <span id="is-total"></span></button>
+</div>
+
+<!-- درج السلة -->
+<div class="sheet" id="cart-sheet">
+  <div class="grab"></div>
+  <h2>سلتك 🛒</h2>
+  <div id="cart-lines"></div>
+  <div class="cart-sum" id="cart-sum-row">
+    <span>الإجمالي</span>
+    <span class="t" id="cart-sum">0 جنيه</span>
+  </div>
+  <button class="big-btn" id="go-checkout">كمل الطلب</button>
+</div>
+
+<!-- درج بيانات الطلب -->
+<div class="sheet" id="checkout-sheet">
+  <div class="grab"></div>
+  <h2>بيانات التوصيل 📍</h2>
+  <p class="sub">املأ بياناتك ودوس "أكد الطلب" — هيوصل إشعار للمطعم فورًا</p>
+  <div class="form-err" id="co-err"></div>
+  <div class="field">
+    <label>الاسم</label>
+    <input id="co-name" type="text" placeholder="اسمك الكريم">
+  </div>
+  <div class="field">
+    <label>رقم الموبايل</label>
+    <input id="co-phone" type="tel" inputmode="numeric" placeholder="01xxxxxxxxx" maxlength="14">
+    <div class="hint">هتتبع بيه حالة طلبك بعدين</div>
+  </div>
+  <div class="field">
+    <label>العنوان بالتفصيل</label>
+    <textarea id="co-address" rows="2" placeholder="الشارع، رقم العمارة، الدور، علامة مميزة"></textarea>
+  </div>
+  <div class="field">
+    <label>ملاحظات (اختياري)</label>
+    <input id="co-notes" type="text" placeholder="مثال: من غير بصل">
+  </div>
+  <div class="cart-sum"><span>الإجمالي (كاش عند الاستلام)</span><span class="t" id="co-total"></span></div>
+  <button class="big-btn" id="co-submit">أكد الطلب ✅</button>
+</div>
+
+<!-- درج النجاح -->
+<div class="sheet" id="success-sheet">
+  <div class="grab"></div>
+  <div class="success-box">
+    <div class="check">✓</div>
+    <h2>طلبك وصل للمطعم!</h2>
+    <div class="oid" id="ok-id"></div>
+    <p>صاحب المطعم هيأكد طلبك خلال دقايق.<br>تقدر تتابع حالة الطلب من صفحة "تتبع طلبك" برقم موبايلك.</p>
+    <button class="big-btn gold" id="ok-track" style="margin-top:16px">تابع طلبك دلوقتي</button>
+    <button class="big-btn" id="ok-again" style="margin-top:10px;background:var(--card-2);box-shadow:none">اطلب تاني</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="menu.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
