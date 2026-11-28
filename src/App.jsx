@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import MENU, { fmt, photo, itemById, lineLabel, lineUnit, lineTotal, normalizePhone, STATUS_TXT } from './data';
-import { createOrder, trackByPhone } from './api';
+import { createOrder, trackByToken, trackByPhoneCode } from './api';
 
 const sheetTrans = { type: 'spring', damping: 30, stiffness: 300 };
 
@@ -202,7 +202,13 @@ function CheckoutSheet({ cart, onClose, onDone }) {
   );
 }
 
-function SuccessSheet({ orderId, onTrack, onAgain }) {
+function SuccessSheet({ orderId, trackCode, onTrack, onAgain }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(trackCode); } catch (e) { /* ignore */ }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
   return (
     <Sheet onClose={onAgain}>
       <div className="success-box">
@@ -211,7 +217,14 @@ function SuccessSheet({ orderId, onTrack, onAgain }) {
           transition={{ type: 'spring', damping: 10, stiffness: 200, delay: 0.1 }}>✓</motion.div>
         <h2>طلبك وصل للمطعم!</h2>
         <div className="oid">رقم الطلب: {orderId}</div>
-        <p>صاحب المطعم هيأكد طلبك خلال دقايق.<br />تقدر تتابع حالة الطلب من صفحة "تتبع طلبك" برقم موبايلك.</p>
+        {trackCode && (
+          <div className="track-code-box">
+            <div className="tc-label">كود متابعة الطلب</div>
+            <div className="tc-code">{trackCode}</div>
+            <button className="tc-copy" onClick={copy}>{copied ? 'اتنسخ ✓' : 'انسخ الكود'}</button>
+          </div>
+        )}
+        <p>صاحب المطعم هيأكد طلبك خلال دقايق.<br />عشان تتابع حالة الطلب هتحتاج <b>رقم موبايلك + الكود</b> اللي فوق.</p>
         <button className="big-btn gold" style={{ marginTop: 16 }} onClick={onTrack}>تابع طلبك دلوقتي</button>
         <button className="big-btn ghost" style={{ marginTop: 10 }} onClick={onAgain}>اطلب تاني</button>
       </div>
@@ -252,36 +265,63 @@ function OrderCard({ order }) {
       )}
       <div className="oc-lines">{(order.lines || []).map((l, i) => <div key={i}>{l.qty} × {l.label || l.name} — {l.total} {MENU.currency}</div>)}</div>
       <div className="oc-total"><span>الإجمالي (كاش عند الاستلام)</span><span>{order.total} {MENU.currency}</span></div>
-      {order.customer && <div className="oc-addr">التوصيل إلى: {order.customer.address}</div>}
+      {order.customer && (
+        <div className="oc-addr">📍 التوصيل إلى: {order.customer.address}
+          <span className="muted-note"> (التفاصيل الكاملة عند المطعم)</span>
+        </div>
+      )}
     </motion.div>
   );
 }
 
-function TrackView({ initialPhone, setDemo, registerLookup }) {
+function TrackView({ initialToken, initialPhone, setDemo }) {
+  const [token, setToken] = useState(initialToken || localStorage.getItem('cuba_track_token') || '');
   const [phone, setPhone] = useState(initialPhone ? '0' + initialPhone : '');
+  const [code, setCode] = useState('');
   const [orders, setOrders] = useState(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(false);
+  const [manual, setManual] = useState(!token);
   const timer = useRef(null);
 
-  const lookup = async (phRaw, silent) => {
-    const ph = normalizePhone(phRaw);
-    if (!ph) { setErr('اكتب رقم موبايل صحيح (11 رقم يبدأ بـ 01)'); return; }
+  const arm = (fn) => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(fn, 15000);
+  };
+
+  const byToken = async (tk, silent) => {
+    if (!silent) setLoading(true);
+    const res = await trackByToken(tk);
+    setLoading(false);
+    if (res.error) {
+      setErr(res.error);
+      if (res.invalid) { setToken(''); localStorage.removeItem('cuba_track_token'); setManual(true); }
+      return;
+    }
     setErr('');
-    if (!silent) { setLoading(true); }
-    localStorage.setItem('cuba_phone', ph);
-    const res = await trackByPhone(ph);
+    setDemo(res.demo);
+    setOrders(res.orders);
+    localStorage.setItem('cuba_track_token', tk);
+    arm(() => byToken(tk, true));
+  };
+
+  const byCode = async (silent) => {
+    const ph = normalizePhone(phone);
+    const cd = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!ph) { setErr('اكتب رقم موبايل صحيح (11 رقم يبدأ بـ 01)'); return; }
+    if (cd.length < 4) { setErr('اكتب كود الأوردر اللي ظهرلك بعد ما طلبت'); return; }
+    if (!silent) setLoading(true);
+    const res = await trackByPhoneCode(ph, cd);
     setLoading(false);
     if (res.error) { setErr(res.error); return; }
     setDemo(res.demo);
     setOrders(res.orders);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => lookup(phRaw, true), 15000);
+    if (!res.orders.length) setErr('مفيش أوردر بالرقم والكود دول — راجع الكود اللي ظهرلك بعد الطلب');
+    else { setErr(''); arm(() => byCode(true)); }
   };
 
   useEffect(() => {
-    registerLookup(lookup);
-    if (initialPhone) lookup(initialPhone);
+    if (initialToken) byToken(initialToken);
     return () => clearTimeout(timer.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -289,16 +329,28 @@ function TrackView({ initialPhone, setDemo, registerLookup }) {
   return (
     <main className="page">
       <h1 className="pg">تتبع طلبك</h1>
-      <div className="field">
-        <label>رقم الموبايل اللي اتطلب بيه</label>
-        <input value={phone} onChange={(e) => setPhone(e.target.value)} type="tel" inputMode="numeric" placeholder="01xxxxxxxxx" maxLength={14}
-          onKeyDown={(e) => e.key === 'Enter' && lookup(phone)} />
-        <div className="hint">من غير كلمة سر — بنعرضلك كل طلبات الرقم ده</div>
-      </div>
-      <button className="big-btn gold" onClick={() => lookup(phone)} disabled={loading}>{loading ? 'بندور...' : 'شوف طلباتي'}</button>
+      {manual ? (
+        <>
+          <div className="field">
+            <label>رقم الموبايل اللي اتطلب بيه</label>
+            <input value={phone} onChange={(e) => setPhone(e.target.value)} type="tel" inputMode="numeric" placeholder="01xxxxxxxxx" maxLength={14} />
+          </div>
+          <div className="field">
+            <label>كود الأوردر</label>
+            <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="ABC123" maxLength={8}
+              style={{ letterSpacing: 4, fontWeight: 800 }} onKeyDown={(e) => e.key === 'Enter' && byCode()} />
+            <div className="hint">الكود ظهرلك بعد ما أكدت الطلب — 6 حروف وأرقام</div>
+          </div>
+          <button className="big-btn gold" onClick={() => byCode()} disabled={loading}>{loading ? 'بندور...' : 'شوف طلبي'}</button>
+          {token && <button className="big-btn ghost" style={{ marginTop: 10 }} onClick={() => { setManual(false); byToken(token); }}>رجوع لطلب الجهاز ده</button>}
+        </>
+      ) : (
+        <div className="refresh-note" style={{ marginBottom: 12 }}>
+          بتعرض طلب الجهاز ده — <a href="#" onClick={(e) => { e.preventDefault(); setManual(true); setOrders(null); }} style={{ color: 'var(--gold)' }}>متابعة طلب تاني بالرقم والكود</a>
+        </div>
+      )}
       {err && <div className="form-err" style={{ marginTop: 14 }}>{err}</div>}
       <div style={{ marginTop: 20 }}>
-        {orders && orders.length === 0 && <div className="empty-note">مفيش طلبات على الرقم ده لسه 🤔</div>}
         {orders && orders.map((o) => <OrderCard key={o.id} order={o} />)}
         {orders && orders.length > 0 && <div className="refresh-note">الصفحة بتتحدث لوحدها كل 15 ثانية</div>}
       </div>
@@ -310,7 +362,8 @@ export default function App() {
   const [cart, setCartState] = useState(() => {
     try { return JSON.parse(localStorage.getItem('cuba_cart') || '[]'); } catch (e) { return []; }
   });
-  const [view, setView] = useState('menu');
+  const [view, setView] = useState(() => (new URLSearchParams(location.search).get('t') ? 'track' : 'menu'));
+  const [trackToken, setTrackToken] = useState(() => new URLSearchParams(location.search).get('t') || '');
   const [sheet, setSheet] = useState(null); // cart | checkout | success
   const [modalItem, setModalItem] = useState(null);
   const [toast, setToast] = useState(null);
@@ -320,7 +373,6 @@ export default function App() {
   const [activeCat, setActiveCat] = useState(MENU.categories[0].id);
   const fabRef = useRef(null);
   const photoRefs = useRef({});
-  const trackLookup = useRef(null);
 
   const setCart = (c) => {
     setCartState((prev) => {
@@ -329,6 +381,17 @@ export default function App() {
       return next;
     });
   };
+  // بنسجّل اللينك في العنوان عشان لو العميل عمل refresh يفضل في صفحة المتابعة
+  const goView = (v, tk) => {
+    setView(v);
+    try {
+      const u = new URL(location.href);
+      if (v === 'track' && tk) u.searchParams.set('t', tk); else u.searchParams.delete('t');
+      const qs = u.searchParams.toString();
+      history.replaceState(null, '', u.pathname + (qs ? '?' + qs : ''));
+    } catch (e) { /* ignore */ }
+  };
+
   const showToast = (msg) => {
     const key = Date.now();
     setToast({ msg, key });
@@ -383,8 +446,8 @@ export default function App() {
         <img src="/assets/logo.jpg" alt="Cuba Burger" />
         <div className="brand">كوبا برجر<small>CUBA BURGER</small></div>
         <nav>
-          <button className={view === 'menu' ? 'active' : ''} onClick={() => setView('menu')}>المنيو</button>
-          <button className={view === 'track' ? 'active' : ''} onClick={() => setView('track')}>تتبع طلبك</button>
+          <button className={view === 'menu' ? 'active' : ''} onClick={() => goView('menu')}>المنيو</button>
+          <button className={view === 'track' ? 'active' : ''} onClick={() => goView('track', trackToken)}>تتبع طلبك</button>
         </nav>
       </header>
 
@@ -428,7 +491,7 @@ export default function App() {
           </div>
         </main>
       ) : (
-        <TrackView initialPhone={lastOrder ? lastOrder.phone : localStorage.getItem('cuba_phone')} setDemo={setDemo} registerLookup={(f) => { trackLookup.current = f; }} />
+        <TrackView initialToken={trackToken} initialPhone={lastOrder ? lastOrder.phone : localStorage.getItem('cuba_phone')} setDemo={setDemo} />
       )}
 
       <AnimatePresence>
@@ -468,15 +531,16 @@ export default function App() {
           <CheckoutSheet key="co" cart={cart} onClose={() => setSheet(null)}
             onDone={(res, ph) => {
               setDemo(res.demo);
-              setLastOrder({ id: res.id, phone: ph });
+              setLastOrder({ id: res.id, phone: ph, trackCode: res.trackCode, trackToken: res.trackToken });
+              if (res.trackToken) { setTrackToken(res.trackToken); localStorage.setItem('cuba_track_token', res.trackToken); }
               setCart([]);
               setSheet('success');
             }} />
         )}
         {sheet === 'success' && lastOrder && (
-          <SuccessSheet key="ok" orderId={lastOrder.id}
-            onTrack={() => { setSheet(null); setView('track'); }}
-            onAgain={() => { setSheet(null); setView('menu'); }} />
+          <SuccessSheet key="ok" orderId={lastOrder.id} trackCode={lastOrder.trackCode}
+            onTrack={() => { setSheet(null); goView('track', lastOrder.trackToken); }}
+            onAgain={() => { setSheet(null); goView('menu'); }} />
         )}
       </AnimatePresence>
 
