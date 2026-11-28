@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import MENU, { fmt, photo, itemById, lineLabel, lineUnit, lineTotal, normalizePhone, STATUS_TXT } from './data';
 import { createOrder, trackByToken, trackByPhoneCode } from './api';
+import IntroVideo from './IntroVideo';
 
 const sheetTrans = { type: 'spring', damping: 30, stiffness: 300 };
 
@@ -371,6 +372,18 @@ export default function App() {
   const [lastOrder, setLastOrder] = useState(null);
   const [fly, setFly] = useState(null);
   const [activeCat, setActiveCat] = useState(MENU.categories[0].id);
+  // الانترو بيظهر أول ما الموقع يفتح، مرة واحدة لكل جلسة، ومش في لينك متابعة الطلب
+  const [intro, setIntro] = useState(() => {
+    try {
+      if (new URLSearchParams(location.search).get('t')) return false;
+      if (sessionStorage.getItem('cuba_intro_seen') === '1') return false;
+    } catch (e) { return false; }
+    return true;
+  });
+  const closeIntro = () => {
+    try { sessionStorage.setItem('cuba_intro_seen', '1'); } catch (e) { /* ignore */ }
+    setIntro(false);
+  };
   const fabRef = useRef(null);
   const photoRefs = useRef({});
 
@@ -442,6 +455,8 @@ export default function App() {
 
   return (
     <>
+      <AnimatePresence>{intro && <IntroVideo key="intro" onDone={closeIntro} />}</AnimatePresence>
+
       <header className="topbar">
         <img src="/assets/logo.jpg" alt="Cuba Burger" />
         <div className="brand">كوبا برجر<small>CUBA BURGER</small></div>
