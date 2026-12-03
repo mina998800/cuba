@@ -25,14 +25,14 @@ module.exports = async function handler(req, res) {
   if (!id || !lib.verifyAction('confirm', id, sig)) {
     res.statusCode = 401;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.end(page('لينك غير صحيح', '<h1>اللينك ده مش صحيح</h1><p>ممكن يكون قديم أو ناقص. افتح لوحة الأوردرات وحدّث الحالة من هناك.</p><p><a href="/owner.html">لوحة الأوردرات</a></p>'));
+    return res.end(page('لينك غير صحيح', '<h1>اللينك ده مش صحيح</h1><p>ممكن يكون قديم أو ناقص. افتح لوحة الأوردرات وحدّث الحالة من هناك.</p><p><a href="/' + lib.ADMIN_PAGE + '">لوحة الأوردرات</a></p>'));
   }
 
   const order = await lib.getOrder(id);
   if (!order) {
     res.statusCode = 404;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.end(page('الأوردر مش موجود', '<h1>الأوردر مش موجود</h1><p>يمكن الأوردر اتشال من التخزين (الموقع في وضع تجريبي من غير KV).</p><p><a href="/owner.html">لوحة الأوردرات</a></p>'));
+    return res.end(page('الأوردر مش موجود', '<h1>الأوردر مش موجود</h1><p>يمكن الأوردر اتشال من التخزين (الموقع في وضع تجريبي من غير KV).</p><p><a href="/' + lib.ADMIN_PAGE + '">لوحة الأوردرات</a></p>'));
   }
 
   if (req.method === 'GET') {
@@ -46,7 +46,7 @@ module.exports = async function handler(req, res) {
        <p>${lines}</p>
        <p class="gold">الإجمالي: ${order.total} جنيه (كاش)</p>
        <form method="POST"><button type="submit">✅ أكد الأوردر — جاري التحضير</button></form>
-       <p style="font-size:13px"><a href="/owner.html">لوحة الأوردرات</a></p>`));
+       <p style="font-size:13px"><a href="/' + lib.ADMIN_PAGE + '">لوحة الأوردرات</a></p>`));
   }
 
   if (req.method !== 'POST') {
@@ -61,6 +61,6 @@ module.exports = async function handler(req, res) {
   }
 
   res.statusCode = 302;
-  res.setHeader('Location', '/owner.html?done=' + encodeURIComponent(order.id));
+  res.setHeader('Location', '/' + lib.ADMIN_PAGE + '?done=' + encodeURIComponent(order.id));
   res.end();
 };

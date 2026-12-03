@@ -111,6 +111,37 @@ export async function trackByPhoneCode(phone, code) {
   }
 }
 
+
+const LS_SETTINGS = 'cuba_settings';
+const LOCAL_SETTINGS = {
+  shopOpen: true,
+  closedMessage: 'المحل مقفول دلوقتي — هنفتح قريب إن شاء الله',
+  feeModel: 'none', feeValue: 0, minOrder: 0,
+  areas: [
+    { id: 'talkha', name: 'طلخا', fee: 15, active: true },
+    { id: 'mansoura', name: 'المنصورة', fee: 25, active: true },
+    { id: 'mit-ghamr', name: 'ميت غمر', fee: 30, active: true },
+    { id: 'other', name: 'منطقة تانية', fee: 20, active: true },
+  ],
+  menu: {},
+};
+function readLocalSettings() {
+  try { return { ...LOCAL_SETTINGS, ...JSON.parse(localStorage.getItem(LS_SETTINGS) || '{}') }; } catch (e) { return { ...LOCAL_SETTINGS }; }
+}
+function writeLocalSettings(s) { localStorage.setItem(LS_SETTINGS, JSON.stringify(s)); }
+
+// ---------- إعدادات المحل (عامة) ----------
+export async function getSettings() {
+  try {
+    const r = await fetch('/api/settings');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error('settings');
+    return j;
+  } catch (e) {
+    return { ...readLocalSettings(), local: true };
+  }
+}
+
 // ---------- لوحة صاحب المطعم (توكن جلسة، مش المفتاح) ----------
 function ownerToken() { return sessionStorage.getItem(LS_OWNER) || ''; }
 export function ownerLoggedIn() { return !!ownerToken(); }
@@ -155,12 +186,12 @@ export async function ownerList() {
   }
 }
 
-export async function ownerSetStatus(id, status, etaMinutes) {
+export async function ownerSetStatus(id, status, etaMinutes, reason) {
   try {
     const r = await fetch('/api/status', {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ id, status, etaMinutes }),
+      body: JSON.stringify({ id, status, etaMinutes, reason }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) return { error: j.error || 'حصل خطأ' };
@@ -171,6 +202,7 @@ export async function ownerSetStatus(id, status, etaMinutes) {
     if (!o) return { error: 'الأوردر مش موجود' };
     o.status = status;
     if (status === 'out') o.etaMinutes = etaMinutes || 30;
+    if (reason) o.reason = reason;
     o.history = o.history || [];
     o.history.push({ status, at: new Date().toISOString() });
     writeLocal(all);
@@ -186,5 +218,63 @@ export async function ownerTestEmail() {
     return { ok: !!j.ok, error: j.error || '', to: j.to || '' };
   } catch (e) {
     return { ok: false, error: 'مفيش سيرفر في وضع المعاينة المحلي' };
+  }
+}
+
+export async function ownerData() {
+  try {
+    const r = await fetch('/api/orders', { headers: authHeaders() });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) return { unauthorized: true };
+    if (!r.ok) return { error: j.error || 'حصل خطأ', notConfigured: j.code === 'owner-not-configured' };
+    return {
+      orders: j.orders || [],
+      settings: j.settings || null,
+      session: j.session || null,
+      demo: j.demo ? 'server' : false,
+      emailConfigured: !!j.emailConfigured,
+      telegramConfigured: !!j.telegramConfigured,
+      ownerEmail: j.ownerEmail || '',
+      local: false,
+    };
+  } catch (e) {
+    return { orders: readLocal(), settings: readLocalSettings(), demo: 'local', emailConfigured: false, telegramConfigured: false, local: true };
+  }
+}
+
+export async function ownerSaveSettings(patch) {
+  try {
+    const r = await fetch('/api/settings', { method: 'PUT', headers: authHeaders(), body: JSON.stringify(patch) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: j.error || 'مش قادر أحفظ' };
+    return { ok: true, settings: j.settings };
+  } catch (e) {
+    const merged = { ...readLocalSettings(), ...patch };
+    writeLocalSettings(merged);
+    return { ok: true, settings: merged, local: true };
+  }
+}
+
+export async function ownerTestTelegram() {
+  try {
+    const r = await fetch('/api/test-telegram', { method: 'POST', headers: authHeaders() });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { ok: false, error: j.error || 'فشل الإرسال', detail: j.detail || '' };
+    return { ok: !!j.ok, error: j.error || '' };
+  } catch (e) {
+    return { ok: false, error: 'مفيش سيرفر في وضع المعاينة' };
+  }
+}
+
+export async function ownerLogin2(email, password) {
+  try {
+    const r = await fetch('/api/owner-login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: j.error || 'مش قادر أدخل', notConfigured: j.code === 'owner-not-configured' };
+    sessionStorage.setItem(LS_OWNER, j.token);
+    return { ok: true, name: j.name, role: j.role, email: j.email };
+  } catch (e) {
+    sessionStorage.setItem(LS_OWNER, 'local-preview');
+    return { ok: true, local: true };
   }
 }

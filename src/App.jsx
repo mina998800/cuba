@@ -1,10 +1,53 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import MENU, { fmt, photo, itemById, lineLabel, lineUnit, lineTotal, normalizePhone, STATUS_TXT } from './data';
-import { createOrder, trackByToken, trackByPhoneCode } from './api';
+import MENU, { fmt, photo, itemById, addonById, lineLabel, normalizePhone, STATUS_TXT } from './data';
+import { createOrder, trackByToken, trackByPhoneCode, getSettings } from './api';
 import IntroVideo from './IntroVideo';
 
 const sheetTrans = { type: 'spring', damping: 30, stiffness: 300 };
+
+// سعر الصنف مع تعديلات صاحب المطعم (الأسعار النهائية بتتحسب على السيرفر برضه)
+function unitPrice(line, shop) {
+  const item = itemById[line.id];
+  if (!item) return 0;
+  const ov = (shop && shop.menu && shop.menu[line.id]) || {};
+  let unit;
+  if (item.sizes) {
+    const size = line.size || 'M';
+    const o = ov.sizes && Number(ov.sizes[size]);
+    unit = o > 0 ? o : item.sizes[size];
+  } else {
+    const o = Number(ov.price);
+    unit = o > 0 ? o : item.price;
+  }
+  (line.addons || []).forEach((aid) => { unit += (addonById[aid] || { price: 0 }).price; });
+  return unit;
+}
+function cartLineTotal(line, shop) { return unitPrice(line, shop) * line.qty; }
+function itemPriceText(item, shop) {
+  const ov = (shop && shop.menu && shop.menu[item.id]) || {};
+  if (item.sizes) {
+    const m = Number(ov.sizes && ov.sizes.M) > 0 ? Number(ov.sizes.M) : item.sizes.M;
+    const l = Number(ov.sizes && ov.sizes.L) > 0 ? Number(ov.sizes.L) : item.sizes.L;
+    return `${m} / ${l}`;
+  }
+  const p = Number(ov.price) > 0 ? Number(ov.price) : item.price;
+  return String(p);
+}
+function isAvailable(item, shop) {
+  if (item.soon) return false;
+  const ov = shop && shop.menu && shop.menu[item.id];
+  return !ov || ov.available !== false;
+}
+function calcFee(shop, subtotal, itemsCount) {
+  const model = (shop && shop.feeModel) || 'none';
+  const v = Number(shop && shop.feeValue) || 0;
+  if (!v || model === 'none') return { model, amount: 0, chargedTo: 'none' };
+  if (model === 'fixed') return { model, amount: Math.round(v), chargedTo: 'customer' };
+  if (model === 'percent') return { model, amount: Math.round(subtotal * v / 100), chargedTo: 'shop' };
+  if (model === 'markup') return { model, amount: Math.round(v * itemsCount), chargedTo: 'customer' };
+  return { model, amount: 0, chargedTo: 'none' };
+}
 
 function Toast({ toast }) {
   return (
@@ -33,13 +76,17 @@ function Sheet({ onClose, children }) {
   );
 }
 
-function ItemModal({ item, onClose, onAdd }) {
+function ItemModal({ item, shop, onClose, onAdd }) {
   const [size, setSize] = useState('M');
   const [addons, setAddons] = useState([]);
   const [qty, setQty] = useState(1);
   const isBurger = item.cat === 'beef' || item.cat === 'chicken';
   const addonList = isBurger ? MENU.addons[item.cat].concat(MENU.addons.sauces) : [];
-  const unit = (item.sizes ? item.sizes[size] : item.price) +
+  const ov = (shop && shop.menu && shop.menu[item.id]) || {};
+  const basePrice = item.sizes
+    ? (Number(ov.sizes && ov.sizes[size]) > 0 ? Number(ov.sizes[size]) : item.sizes[size])
+    : (Number(ov.price) > 0 ? Number(ov.price) : item.price);
+  const unit = basePrice +
     addons.reduce((s, aid) => s + (MENU.addons.sauces.concat(MENU.addons.beef, MENU.addons.chicken).find((a) => a.id === aid) || { price: 0 }).price, 0);
   const toggle = (aid) => setAddons((p) => (p.includes(aid) ? p.filter((x) => x !== aid) : [...p, aid]));
 
@@ -52,8 +99,8 @@ function ItemModal({ item, onClose, onAdd }) {
         <div className="opt-group">
           <label>الحجم</label>
           <div className="size-row">
-            <button type="button" className={size === 'M' ? 'sel' : ''} onClick={() => setSize('M')}>وسط M — {fmt(item.sizes.M)}</button>
-            <button type="button" className={size === 'L' ? 'sel' : ''} onClick={() => setSize('L')}>كبير L — {fmt(item.sizes.L)}</button>
+            <button type="button" className={size === 'M' ? 'sel' : ''} onClick={() => setSize('M')}>وسط M — {fmt(Number(ov.sizes && ov.sizes.M) > 0 ? Number(ov.sizes.M) : item.sizes.M)}</button>
+            <button type="button" className={size === 'L' ? 'sel' : ''} onClick={() => setSize('L')}>كبير L — {fmt(Number(ov.sizes && ov.sizes.L) > 0 ? Number(ov.sizes.L) : item.sizes.L)}</button>
           </div>
         </div>
       )}
@@ -82,46 +129,49 @@ function ItemModal({ item, onClose, onAdd }) {
   );
 }
 
-function ItemCard({ item, compact, onOpen, onQuickAdd, photoRefSetter }) {
+function ItemCard({ item, compact, shop, onOpen, onQuickAdd, photoRefSetter }) {
+  const avail = isAvailable(item, shop);
   return (
-    <motion.div className={'item' + (item.soon ? ' soon' : '')}
+    <motion.div className={'item' + (avail ? '' : ' soon')}
       initial={{ opacity: 0, y: 16 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: '-20px' }}
       transition={{ duration: 0.35 }}
-      onClick={() => !item.soon && onOpen(item)}>
+      onClick={() => avail && onOpen(item)}>
       <div className="photo">
         <div className="badges">
-          {item.isNew && <span className="badge new">NEW</span>}
+          {item.isNew && avail && <span className="badge new">NEW</span>}
           {item.soon && <span className="badge soon">قريبًا</span>}
+          {!item.soon && !avail && <span className="badge soon">خلص</span>}
         </div>
         <img src={photo(item.id)} alt={item.name} loading="lazy" ref={photoRefSetter ? photoRefSetter(item.id) : undefined} />
       </div>
       <div className="body">
         <div className="row1">
           <h3>{item.name}</h3>
-          {!item.soon && (
+          {avail && (
             <div className="price">
-              {item.sizes ? `${item.sizes.M} / ${item.sizes.L}` : item.price} <small>{MENU.currency}</small>
+              {itemPriceText(item, shop)} <small>{MENU.currency}</small>
             </div>
           )}
         </div>
         {item.desc && <p className="desc">{item.desc}</p>}
         {item.sizes && !item.soon && <p className="desc">وسط M / كبير L</p>}
-        <button className="add-btn" disabled={item.soon}
+        <button className="add-btn" disabled={!avail}
           onClick={(e) => {
             e.stopPropagation();
-            if (item.soon) return;
+            if (!avail) return;
             if (!item.sizes && item.cat !== 'beef' && item.cat !== 'chicken') onQuickAdd(item);
             else onOpen(item);
           }}>
-          {item.soon ? 'متاح قريبًا' : (item.sizes || item.cat === 'beef' || item.cat === 'chicken' ? 'اختار وضيف +' : 'ضيف للسلة +')}
+          {item.soon ? 'متاح قريبًا' : (!avail ? 'خلص دلوقتي' : (item.sizes || item.cat === 'beef' || item.cat === 'chicken' ? 'اختار وضيف +' : 'ضيف للسلة +'))}
         </button>
       </div>
     </motion.div>
   );
 }
 
-function CartSheet({ cart, setCart, onClose, onCheckout }) {
-  const total = cart.reduce((s, l) => s + lineTotal(l), 0);
+function CartSheet({ cart, setCart, shop, onClose, onCheckout }) {
+  const total = cart.reduce((s, l) => s + cartLineTotal(l, shop), 0);
+  const closed = shop && shop.shopOpen === false;
   const upd = (i, d) => {
     const c = cart.slice();
     c[i] = { ...c[i], qty: Math.min(20, Math.max(1, c[i].qty + d)) };
@@ -138,47 +188,62 @@ function CartSheet({ cart, setCart, onClose, onCheckout }) {
             layout initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -30 }}>
             <div className="info">
               <b>{lineLabel(l)}</b>
-              <small>{fmt(lineUnit(l))} للقطعة</small>
+              <small>{fmt(unitPrice(l, shop))} للقطعة</small>
             </div>
             <div className="qty-mini">
               <button type="button" onClick={() => (l.qty > 1 ? upd(i, -1) : rm(i))}>−</button>
               <span>{l.qty}</span>
               <button type="button" onClick={() => upd(i, 1)}>+</button>
             </div>
-            <div className="line-total">{fmt(lineTotal(l))}</div>
+            <div className="line-total">{fmt(cartLineTotal(l, shop))}</div>
             <button className="rm" type="button" onClick={() => rm(i)}>🗑</button>
           </motion.div>
         ))}
       </AnimatePresence>
       {cart.length > 0 && (
         <>
-          <div className="cart-sum"><span>الإجمالي</span><span className="t">{fmt(total)}</span></div>
-          <button className="big-btn" onClick={onCheckout}>كمل الطلب</button>
+          <div className="cart-sum"><span>الأصناف</span><span className="t">{fmt(total)}</span></div>
+          <div className="hint" style={{ marginBottom: 10 }}>التوصيل ورسوم الخدمة بتتحسب في الخطوة اللي بعدها حسب المنطقة</div>
+          {closed && <div className="form-err" style={{ marginBottom: 10 }}>🔴 {shop.closedMessage || 'المطعم قافل دلوقتي'}</div>}
+          <button className="big-btn" disabled={closed} onClick={onCheckout}>{closed ? 'المطعم قافل دلوقتي' : 'كمل الطلب'}</button>
         </>
       )}
     </Sheet>
   );
 }
 
-function CheckoutSheet({ cart, onClose, onDone }) {
+function CheckoutSheet({ cart, shop, onClose, onDone }) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const [notes, setNotes] = useState('');
+  const [areaId, setAreaId] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const total = cart.reduce((s, l) => s + lineTotal(l), 0);
+
+  const subtotal = cart.reduce((s, l) => s + cartLineTotal(l, shop), 0);
+  const itemsCount = cart.reduce((s, l) => s + l.qty, 0);
+  const areas = (shop && shop.areas) || [];
+  const area = areas.find((a) => a.id === areaId) || null;
+  const deliveryFee = area ? Number(area.fee) || 0 : 0;
+  const fee = calcFee(shop, subtotal, itemsCount);
+  const total = subtotal + deliveryFee + (fee.chargedTo === 'customer' ? fee.amount : 0);
+  const minOrder = Number(shop && shop.minOrder) || 0;
+  const belowMin = minOrder > 0 && subtotal < minOrder;
 
   const submit = async () => {
     setErr('');
     const ph = normalizePhone(phone);
+    if (!areaId) return setErr('اختار منطقة التوصيل الأول');
     if (!name.trim()) return setErr('اكتب اسمك');
     if (!ph) return setErr('رقم الموبايل مش صحيح — اكتب 11 رقم يبدأ بـ 01');
     if (!address.trim()) return setErr('اكتب العنوان بالتفصيل');
+    if (belowMin) return setErr('أقل أوردر ' + minOrder + ' جنيه — ناقصك ' + (minOrder - subtotal) + ' جنيه');
     if (!cart.length) return setErr('السلة فاضية');
     setBusy(true);
     const payload = {
       items: cart.map((l) => ({ id: l.id, size: l.size, addons: l.addons, qty: l.qty })),
+      areaId,
       customer: { name: name.trim(), phone: ph, address: address.trim(), notes: notes.trim() },
     };
     const res = await createOrder(payload, cart);
@@ -190,14 +255,36 @@ function CheckoutSheet({ cart, onClose, onDone }) {
   return (
     <Sheet onClose={onClose}>
       <h2>بيانات التوصيل 📍</h2>
-      <p className="sub">املأ بياناتك ودوس "أكد الطلب" — هيوصل إشعار للمطعم فورًا</p>
+      <p className="sub">اختار منطقتك، واملأ بياناتك، ودوس "أكد الطلب"</p>
       {err && <div className="form-err">{err}</div>}
+
+      <div className="field">
+        <label>منطقة التوصيل</label>
+        <div className="area-grid">
+          {areas.length === 0 && <div className="hint">مفيش مناطق متاحة دلوقتي — كلم المطعم</div>}
+          {areas.map((a) => (
+            <button type="button" key={a.id} className={'area-chip' + (areaId === a.id ? ' sel' : '')} onClick={() => setAreaId(a.id)}>
+              <span>{a.name}</span>
+              <small>{a.fee ? a.fee + ' ' + MENU.currency : 'مجانًا'}</small>
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="field"><label>الاسم</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="اسمك الكريم" /></div>
       <div className="field"><label>رقم الموبايل</label><input value={phone} onChange={(e) => setPhone(e.target.value)} type="tel" inputMode="numeric" placeholder="01xxxxxxxxx" maxLength={14} />
-        <div className="hint">هتتبع بيه حالة طلبك بعدين</div></div>
+        <div className="hint">هتتبع بيه حالة طلبك بعدين مع كود الأوردر</div></div>
       <div className="field"><label>العنوان بالتفصيل</label><textarea rows={2} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="الشارع، رقم العمارة، الدور، علامة مميزة" /></div>
       <div className="field"><label>ملاحظات (اختياري)</label><input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="مثال: من غير بصل" /></div>
-      <div className="cart-sum"><span>الإجمالي (كاش عند الاستلام)</span><span className="t">{fmt(total)}</span></div>
+
+      <div className="sum-box">
+        <div><span>الأصناف ({itemsCount})</span><span>{fmt(subtotal)}</span></div>
+        <div><span>التوصيل{area ? ' — ' + area.name : ''}</span><span>{area ? fmt(deliveryFee) : '—'}</span></div>
+        {fee.chargedTo === 'customer' && fee.amount > 0 && <div><span>رسوم خدمة الطلب أونلاين</span><span>{fmt(fee.amount)}</span></div>}
+        <div className="tot"><span>الإجمالي (كاش عند الاستلام)</span><span>{fmt(total)}</span></div>
+        {belowMin && <div className="min-warn">أقل أوردر {fmt(minOrder)} — ناقصك {fmt(minOrder - subtotal)}</div>}
+      </div>
+
       <button className="big-btn" disabled={busy} onClick={submit}>{busy ? 'جاري إرسال الطلب...' : 'أكد الطلب ✅'}</button>
     </Sheet>
   );
@@ -265,7 +352,12 @@ function OrderCard({ order }) {
         <div className="eta-chip">🛵 الوصول المتوقع: خلال {order.etaMinutes} دقيقة{etaAt ? ` (حوالي ${etaAt.toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' })})` : ''}</div>
       )}
       <div className="oc-lines">{(order.lines || []).map((l, i) => <div key={i}>{l.qty} × {l.label || l.name} — {l.total} {MENU.currency}</div>)}</div>
-      <div className="oc-total"><span>الإجمالي (كاش عند الاستلام)</span><span>{order.total} {MENU.currency}</span></div>
+      <div className="sum-box">
+        <div><span>الأصناف</span><span>{(order.subtotal != null ? order.subtotal : order.total)} {MENU.currency}</span></div>
+        {order.deliveryFee > 0 && <div><span>التوصيل{order.area ? ' — ' + order.area.name : ''}</span><span>{order.deliveryFee} {MENU.currency}</span></div>}
+        {order.serviceFee > 0 && <div><span>رسوم خدمة الطلب أونلاين</span><span>{order.serviceFee} {MENU.currency}</span></div>}
+        <div className="tot"><span>الإجمالي (كاش عند الاستلام)</span><span>{order.total} {MENU.currency}</span></div>
+      </div>
       {order.customer && (
         <div className="oc-addr">📍 التوصيل إلى: {order.customer.address}
           <span className="muted-note"> (التفاصيل الكاملة عند المطعم)</span>
@@ -369,6 +461,7 @@ export default function App() {
   const [modalItem, setModalItem] = useState(null);
   const [toast, setToast] = useState(null);
   const [demo, setDemo] = useState(false);
+  const [shop, setShop] = useState(null);
   const [lastOrder, setLastOrder] = useState(null);
   const [fly, setFly] = useState(null);
   const [activeCat, setActiveCat] = useState(MENU.categories[0].id);
@@ -412,7 +505,7 @@ export default function App() {
   };
 
   const cartCount = cart.reduce((s, l) => s + l.qty, 0);
-  const cartTotal = cart.reduce((s, l) => s + lineTotal(l), 0);
+  const cartTotal = cart.reduce((s, l) => s + cartLineTotal(l, shop), 0);
 
   const flyToCart = (itemId) => {
     const img = photoRefs.current[itemId];
@@ -433,6 +526,12 @@ export default function App() {
     showToast('اتضاف للسلة: ' + itemById[line.id].name);
     setModalItem(null);
   };
+
+  useEffect(() => {
+    let alive = true;
+    getSettings().then((st) => { if (alive) setShop(st); });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     const onScroll = () => {
@@ -467,6 +566,7 @@ export default function App() {
       </header>
 
       {demoText && <div className="demo-banner">{demoText}</div>}
+      {shop && shop.shopOpen === false && <div className="closed-banner">🔴 {shop.closedMessage || 'المطعم قافل دلوقتي — جرب بعدين'}</div>}
 
       {view === 'menu' ? (
         <main>
@@ -494,7 +594,7 @@ export default function App() {
                   <h2 className="cat-title" id={'cat-' + c.id}>{c.name}</h2>
                   <div className={'items' + (compact ? ' compact' : '')}>
                     {items.map((item) => (
-                      <ItemCard key={item.id} item={item} compact={compact}
+                      <ItemCard key={item.id} item={item} compact={compact} shop={shop}
                         onOpen={setModalItem}
                         onQuickAdd={(it) => addLine({ id: it.id, size: null, addons: [], qty: 1 }, true)}
                         photoRefSetter={(id) => (el) => { if (el) photoRefs.current[id] = el; }} />
@@ -535,15 +635,15 @@ export default function App() {
 
       <AnimatePresence>
         {modalItem && (
-          <ItemModal key="item" item={modalItem} onClose={() => setModalItem(null)}
+          <ItemModal key="item" item={modalItem} shop={shop} onClose={() => setModalItem(null)}
             onAdd={(line) => addLine(line, true)} />
         )}
         {sheet === 'cart' && (
-          <CartSheet key="cart" cart={cart} setCart={setCart} onClose={() => setSheet(null)}
+          <CartSheet key="cart" cart={cart} setCart={setCart} shop={shop} onClose={() => setSheet(null)}
             onCheckout={() => setSheet('checkout')} />
         )}
         {sheet === 'checkout' && (
-          <CheckoutSheet key="co" cart={cart} onClose={() => setSheet(null)}
+          <CheckoutSheet key="co" cart={cart} shop={shop} onClose={() => setSheet(null)}
             onDone={(res, ph) => {
               setDemo(res.demo);
               setLastOrder({ id: res.id, phone: ph, trackCode: res.trackCode, trackToken: res.trackToken });

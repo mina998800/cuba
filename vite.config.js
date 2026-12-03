@@ -7,7 +7,7 @@ export default defineConfig({
   preview: { proxy: { '/api': 'http://localhost:3456' } },
   build: {
     rollupOptions: {
-      input: { main: 'index.html', owner: 'owner.html' },
+      input: { main: 'index.html', owner: 'admin-x7k2m9qd.html' },
     },
   },
 });

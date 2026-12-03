@@ -4,17 +4,57 @@ const MENU = require('../menu.js');
 
 const OWNER_EMAIL = process.env.OWNER_EMAIL || 'mina1999adel@gmail.com';
 
-// مفتاح صاحب المطعم: بيجي من Environment Variables بس (مش في الكود ومش في اللينكات)
+// ---------- حسابات الدخول ----------
+// كل الحسابات من Environment Variables (مش في الكود).
+// OWNER_ACCOUNTS ممكن تكون JSON: [{"email":"..","password":"..","name":"..","role":"owner"}]
+// أو الأبسط: OWNER_EMAIL + OWNER_PASSWORD لحسابك، و SHOP_EMAIL + SHOP_PASSWORD لصاحب المطعم.
 const OWNER_KEY = String(process.env.OWNER_KEY || '').trim();
-// سر توقيع الجلسات ولينكات التأكيد — لو مش متظبط بنستخدم OWNER_KEY نفسه
-const SESSION_SECRET = String(process.env.SESSION_SECRET || OWNER_KEY).trim();
-const ownerConfigured = OWNER_KEY.length >= 6;
+const ADMIN_PAGE = 'admin-x7k2m9qd.html';
+const SESSION_SECRET = String(process.env.SESSION_SECRET || process.env.OWNER_KEY || process.env.OWNER_PASSWORD || process.env.SHOP_PASSWORD || 'cuba-dev-only-secret').trim();
 
-// ---------- تخزين الأوردرات ----------
-// لو Vercel KV متظبط (KV_REST_API_URL + KV_REST_API_TOKEN) بنستخدمه.
-// لو لأ، بنشتغل في وضع تجريبي بذاكرة السيرفر (الأوردرات ممكن تتمسح مع إعادة التشغيل).
+function loadAccounts() {
+  const out = [];
+  const raw = String(process.env.OWNER_ACCOUNTS || '').trim();
+  if (raw) {
+    try {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) arr.forEach((a) => {
+        if (a && a.email && a.password) out.push({ email: String(a.email).toLowerCase(), password: String(a.password), name: String(a.name || a.email), role: a.role === 'shop' ? 'shop' : 'owner' });
+      });
+    } catch (e) { /* ignore bad JSON */ }
+  }
+  if (process.env.OWNER_PASSWORD) out.push({ email: String(process.env.OWNER_EMAIL || 'mina1999adel@gmail.com').toLowerCase(), password: String(process.env.OWNER_PASSWORD), name: 'مينا', role: 'owner' });
+  if (process.env.SHOP_PASSWORD) out.push({ email: String(process.env.SHOP_EMAIL || 'shop@cuba.local').toLowerCase(), password: String(process.env.SHOP_PASSWORD), name: 'صاحب المطعم', role: 'shop' });
+  return out;
+}
+const ACCOUNTS = loadAccounts();
+const accountsConfigured = ACCOUNTS.length > 0;
+const ownerConfigured = accountsConfigured || OWNER_KEY.length >= 6;
+
+// ---------- تخزين: Supabase (الأساسي) → KV (احتياطي) → ذاكرة (تجربة) ----------
+const SB_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const SB_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '').trim();
+const hasSupabase = !!(SB_URL && SB_KEY);
 const hasKV = !!(process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN);
-const mem = global.__CUBA_MEM__ || (global.__CUBA_MEM__ = { orders: new Map(), ids: [], rl: new Map(), track: new Map(), codes: new Map() });
+const hasStore = hasSupabase || hasKV;
+const mem = global.__CUBA_MEM__ || (global.__CUBA_MEM__ = { orders: new Map(), ids: [], rl: new Map(), track: new Map(), codes: new Map(), settings: null });
+
+async function sb(path, opts) {
+  const o = opts || {};
+  const r = await fetch(SB_URL + '/rest/v1/' + path, {
+    method: o.method || 'GET',
+    headers: Object.assign({
+      apikey: SB_KEY,
+      Authorization: 'Bearer ' + SB_KEY,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=representation',
+    }, o.headers || {}),
+    body: o.body,
+  });
+  const txt = await r.text();
+  if (!r.ok) throw new Error('supabase ' + r.status + ' ' + txt.slice(0, 180));
+  return txt ? JSON.parse(txt) : null;
+}
 
 async function kv(path) {
   const r = await fetch(process.env.KV_REST_API_URL + '/' + path, {
@@ -25,11 +65,19 @@ async function kv(path) {
 }
 
 async function saveOrder(order) {
+  if (hasSupabase) {
+    await sb('cuba_orders?on_conflict=id', {
+      method: 'POST',
+      body: JSON.stringify([{ id: order.id, data: order, created_at: order.createdAt || new Date().toISOString() }]),
+    });
+    try { await upsertCustomer(order); } catch (e) { /* الأوردر اتحفظ، العميل ثانوي */ }
+    return;
+  }
   if (hasKV) {
     await kv('set/order:' + order.id + '/' + encodeURIComponent(JSON.stringify(order)));
     await kv('lpush/orders/' + order.id);
     if (order.trackToken) await kv('set/track:' + order.trackToken + '/' + order.id);
-    if (order.trackCode) await kv('set/trackcode:' + order.trackCode + '/' + order.id);
+    if (order.trackCode) await kv('set/trackcode/' + order.trackCode + '/' + order.id);
   } else {
     if (!mem.orders.has(order.id)) mem.ids.unshift(order.id);
     mem.orders.set(order.id, order);
@@ -38,8 +86,43 @@ async function saveOrder(order) {
   }
 }
 
-// تحديث أوردر موجود من غير تكراره في القايمة
+async function upsertCustomer(order) {
+  const c = order.customer || {};
+  if (!c.phone) return;
+  const rows = await sb('cuba_customers?phone=eq.' + encodeURIComponent(c.phone) + '&select=orders_count,total_spent,first_order_at&limit=1');
+  const prev = rows && rows[0];
+  const now = order.createdAt || new Date().toISOString();
+  await sb('cuba_customers?on_conflict=phone', {
+    method: 'POST',
+    body: JSON.stringify([{
+      phone: c.phone, name: c.name || null, address: c.address || null,
+      orders_count: (prev ? prev.orders_count : 0) + 1,
+      total_spent: (prev ? Number(prev.total_spent) : 0) + (Number(order.total) || 0),
+      first_order_at: prev ? prev.first_order_at : now, last_order_at: now, last_order_id: order.id,
+    }]),
+  });
+}
+
+async function syncMenuTable(menu) {
+  const ids = Object.keys(menu || {});
+  for (const id of ids) {
+    const m = menu[id] || {};
+    const patch = { available: m.available !== false, updated_at: new Date().toISOString() };
+    if (Number(m.price) > 0) patch.price = Number(m.price);
+    if (m.sizes && Number(m.sizes.M) > 0) patch.price_m = Number(m.sizes.M);
+    if (m.sizes && Number(m.sizes.L) > 0) patch.price_l = Number(m.sizes.L);
+    await sb('cuba_menu?id=eq.' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(patch) });
+  }
+}
+
 async function updateOrder(order) {
+  if (hasSupabase) {
+    await sb('cuba_orders?id=eq.' + encodeURIComponent(order.id), {
+      method: 'PATCH',
+      body: JSON.stringify({ data: order }),
+    });
+    return;
+  }
   if (hasKV) {
     await kv('set/order:' + order.id + '/' + encodeURIComponent(JSON.stringify(order)));
   } else {
@@ -48,18 +131,31 @@ async function updateOrder(order) {
 }
 
 async function getOrder(id) {
+  if (hasSupabase) {
+    const rows = await sb('cuba_orders?id=eq.' + encodeURIComponent(id) + '&select=data&limit=1');
+    return rows && rows[0] ? rows[0].data : null;
+  }
   if (hasKV) {
-    const r = await kv('get/order:' + id);
+    const r = await kv('get/order/' + id);
     return r.result ? JSON.parse(r.result) : null;
   }
   return mem.orders.get(id) || null;
 }
 
+async function findByField(field, value) {
+  if (hasSupabase) {
+    const rows = await sb('cuba_orders?data->>' + field + '=eq.' + encodeURIComponent(value) + '&select=data&limit=1');
+    return rows && rows[0] ? rows[0].data : null;
+  }
+  return null;
+}
+
 async function getOrderByTrackToken(token) {
   if (!token) return null;
+  if (hasSupabase) return findByField('trackToken', token);
   let id;
   if (hasKV) {
-    const r = await kv('get/track:' + encodeURIComponent(token));
+    const r = await kv('get/track/' + encodeURIComponent(token));
     id = r.result;
   } else {
     id = mem.track.get(token);
@@ -69,9 +165,10 @@ async function getOrderByTrackToken(token) {
 
 async function getOrderByTrackCode(code) {
   if (!code) return null;
+  if (hasSupabase) return findByField('trackCode', code);
   let id;
   if (hasKV) {
-    const r = await kv('get/trackcode:' + encodeURIComponent(code));
+    const r = await kv('get/trackcode/' + encodeURIComponent(code));
     id = r.result;
   } else {
     id = mem.codes.get(code);
@@ -79,13 +176,18 @@ async function getOrderByTrackCode(code) {
   return id ? getOrder(String(id)) : null;
 }
 
-async function listOrders() {
+async function listOrders(limit) {
+  const max = Math.min(limit || 300, 500);
+  if (hasSupabase) {
+    const rows = await sb('cuba_orders?select=data&order=created_at.desc&limit=' + max);
+    return (rows || []).map((r) => r.data).filter(Boolean);
+  }
   let ids;
   if (hasKV) {
-    const r = await kv('lrange/orders/0/99');
+    const r = await kv('lrange/orders/0/' + (max - 1));
     ids = r.result || [];
   } else {
-    ids = mem.ids.slice(0, 100);
+    ids = mem.ids.slice(0, max);
   }
   const out = [];
   for (const id of ids) {
@@ -96,12 +198,95 @@ async function listOrders() {
 }
 
 async function listOrdersByPhone(phone) {
-  const all = await listOrders();
+  if (hasSupabase) {
+    const rows = await sb('cuba_orders?data->customer->>phone=eq.' + encodeURIComponent(phone) + '&select=data&order=created_at.desc&limit=200');
+    if (rows && rows.length) return rows.map((r) => r.data).filter((o) => o && o.customer && o.customer.phone === phone);
+  }
+  const all = await listOrders(200);
   return all.filter((o) => o.customer && o.customer.phone === phone);
 }
 
+// ---------- إعدادات المحل ----------
+const DEFAULT_AREAS = [
+  { id: 'mansoura-center', name: 'المنصورة — وسط البلد', fee: 15, active: true },
+  { id: 'mansoura-mashaya', name: 'المنصورة — المشاية', fee: 20, active: true },
+  { id: 'talkha', name: 'طلخا', fee: 25, active: true },
+  { id: 'mit-ghamr', name: 'ميت غمر', fee: 30, active: false },
+];
+
+const DEFAULT_SETTINGS = {
+  shopOpen: true,
+  closedMessage: 'المطعم قافل دلوقتي — بنستقبل الطلبات من 12 الظهر لـ 2 بالليل',
+  feeModel: 'fixed', // fixed | percent | markup | none
+  feeValue: 7,
+  minOrder: 40,
+  areas: DEFAULT_AREAS,
+  menu: {}, // itemId -> { available:false, price: 0, sizes:{M,L} }
+  updatedAt: null,
+};
+
+function mergeSettings(raw) {
+  const s = Object.assign({}, DEFAULT_SETTINGS, raw || {});
+  if (!Array.isArray(s.areas)) s.areas = DEFAULT_AREAS.slice();
+  if (!s.menu || typeof s.menu !== 'object') s.menu = {};
+  s.feeModel = ['fixed', 'percent', 'markup', 'none'].includes(s.feeModel) ? s.feeModel : 'fixed';
+  s.feeValue = Math.max(0, Number(s.feeValue) || 0);
+  s.minOrder = Math.max(0, Number(s.minOrder) || 0);
+  s.shopOpen = !!s.shopOpen;
+  return s;
+}
+
+async function getSettings() {
+  if (hasSupabase) {
+    const rows = await sb('cuba_settings?key=eq.shop&select=data&limit=1');
+    return mergeSettings(rows && rows[0] ? rows[0].data : null);
+  }
+  if (hasKV) {
+    const r = await kv('get/settings');
+    return mergeSettings(r.result ? JSON.parse(r.result) : null);
+  }
+  if (!mem.settings) mem.settings = mergeSettings(null);
+  return mem.settings;
+}
+
+async function saveSettings(patch) {
+  const cur = await getSettings();
+  const next = mergeSettings(Object.assign({}, cur, patch || {}, { updatedAt: new Date().toISOString() }));
+  if (hasSupabase) {
+    await sb('cuba_settings?on_conflict=key', {
+      method: 'POST',
+      body: JSON.stringify([{ key: 'shop', data: next, updated_at: new Date().toISOString() }]),
+    });
+    try { await syncMenuTable(next.menu); } catch (e) { /* ثانوي */ }
+    return next;
+  }
+  if (hasKV) {
+    await kv('set/settings/' + encodeURIComponent(JSON.stringify(next)));
+  } else {
+    mem.settings = next;
+  }
+  return next;
+}
+
+// اللي بيشوفه العميل: المناطق الشغالة، الأسعار المتاحة، وحالة المحل
+function publicSettings(s) {
+  const menu = {};
+  Object.keys(s.menu || {}).forEach((id) => {
+    const m = s.menu[id] || {};
+    menu[id] = { available: m.available !== false, price: m.price || null, sizes: m.sizes || null };
+  });
+  return {
+    shopOpen: s.shopOpen,
+    closedMessage: s.closedMessage,
+    feeModel: s.feeModel,
+    feeValue: s.feeValue,
+    minOrder: s.minOrder,
+    areas: (s.areas || []).filter((a) => a.active).map((a) => ({ id: a.id, name: a.name, fee: a.fee })),
+    menu,
+  };
+}
+
 // ---------- رقم الموبايل المصري ----------
-// بيوحّد الصيغ: 01012345678 / +201012345678 / 00201012345678 / 1012345678 كلها تبقى 1012345678
 function normalizePhone(raw) {
   if (!raw) return '';
   let p = String(raw).replace(/[^\d+]/g, '');
@@ -115,13 +300,11 @@ function isValidEgyptianPhone(p) {
   return /^1[0125][0-9]{8}$/.test(p);
 }
 
-// إخفاء البيانات الحساسة في صفحة متابعة العميل
 function maskPhone(p) {
   if (!p) return '';
   const s = '0' + p;
   return s.slice(0, 3) + '•••••' + s.slice(-2);
 }
-// بنسيب أول جزء من العنوان (الشارع/المنطقة) ونخفي رقم العمارة والدور
 function maskAddress(a) {
   const s = String(a || '').trim();
   if (!s) return '';
@@ -130,7 +313,7 @@ function maskAddress(a) {
   return cut + (cut.length < s.length ? '…' : '');
 }
 
-// ---------- تحديد معدل الاستعلام (rate limit) ----------
+// ---------- rate limit ----------
 const RL_WINDOW_MS = 10 * 60 * 1000;
 const RL_MAX = 20;
 async function rateLimitOk(ip, name, max, windowMs) {
@@ -151,7 +334,7 @@ async function rateLimitOk(ip, name, max, windowMs) {
   return e.count <= mx;
 }
 
-// ---------- جلسة صاحب المطعم + توقيع لينك التأكيد ----------
+// ---------- الجلسات ----------
 function b64url(buf) {
   return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -163,28 +346,51 @@ function safeEqual(a, b) {
   const B = Buffer.from(String(b));
   return A.length === B.length && crypto.timingSafeEqual(A, B);
 }
+function hashPassword(p) {
+  return crypto.createHash('sha256').update('cuba:' + String(p)).digest('hex');
+}
 function checkOwnerKey(key) {
-  return ownerConfigured && !!key && safeEqual(String(key), OWNER_KEY);
+  return OWNER_KEY.length >= 6 && !!key && safeEqual(String(key), OWNER_KEY);
+}
+// بترجع الحساب لو البيانات صح، أو null
+function checkLogin(email, password) {
+  const e = String(email || '').trim().toLowerCase();
+  const p = String(password || '');
+  if (!e || !p) return null;
+  const hash = hashPassword(p);
+  for (const acc of ACCOUNTS) {
+    if (acc.email === e && safeEqual(hash, hashPassword(acc.password))) {
+      return { email: acc.email, name: acc.name, role: acc.role };
+    }
+  }
+  return null;
 }
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-function makeSession() {
-  const payload = b64url(JSON.stringify({ exp: Date.now() + SESSION_TTL_MS }));
+function makeSession(account) {
+  const payload = b64url(JSON.stringify({
+    exp: Date.now() + SESSION_TTL_MS,
+    email: (account && account.email) || 'key',
+    name: (account && account.name) || 'صاحب المطعم',
+    role: (account && account.role) || 'owner',
+  }));
   return payload + '.' + hmac('sess:' + payload);
 }
-function verifySession(token) {
-  if (!token || !SESSION_SECRET) return false;
+function readSession(token) {
+  if (!token || !SESSION_SECRET) return null;
   const parts = String(token).split('.');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
-  if (!safeEqual(parts[1], hmac('sess:' + parts[0]))) return false;
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  if (!safeEqual(parts[1], hmac('sess:' + parts[0]))) return null;
   try {
     const obj = JSON.parse(Buffer.from(parts[0], 'base64').toString('utf8'));
-    return typeof obj.exp === 'number' && obj.exp > Date.now();
+    if (typeof obj.exp !== 'number' || obj.exp <= Date.now()) return null;
+    return obj;
   } catch (e) {
-    return false;
+    return null;
   }
 }
-// لينك التأكيد اللي في الإيميل: توقيع HMAC للأوردر، مش المفتاح
+function verifySession(token) { return !!readSession(token); }
+
 function signAction(kind, id) {
   return hmac(kind + ':' + String(id));
 }
@@ -196,41 +402,48 @@ function bearerToken(req) {
   const m = /^Bearer\s+(.+)$/i.exec(String(h));
   return m ? m[1].trim() : '';
 }
-// بترجع true لو الطلب من صاحب المطعم، وغير كده بترد 401/503 وبترجع false
 function requireOwner(req, res) {
   if (!ownerConfigured) {
-    json(res, 503, { error: 'مفتاح صاحب المطعم لسه متظبطش — ضيف OWNER_KEY في Environment Variables على Vercel', code: 'owner-not-configured' });
-    return false;
+    json(res, 503, { error: 'الدخول لسه متظبطش — ضيف OWNER_PASSWORD (أو OWNER_KEY) في Environment Variables على Vercel', code: 'owner-not-configured' });
+    return null;
   }
-  if (verifySession(bearerToken(req))) return true;
-  json(res, 401, { error: 'غير مصرح — ادخل مفتاح الإدارة من جديد', code: 'unauthorized' });
-  return false;
+  const s = readSession(bearerToken(req));
+  if (s) return s;
+  json(res, 401, { error: 'غير مصرح — ادخل من جديد', code: 'unauthorized' });
+  return null;
 }
 
-// ---------- حساب سعر الأوردر من المنيو (السيرفر هو المرجع، مش المتصفح) ----------
+// ---------- المنيو والأسعار ----------
 const itemById = {};
 MENU.items.forEach((i) => { itemById[i.id] = i; });
 const addonById = {};
 ['beef', 'chicken', 'sauces'].forEach((g) => (MENU.addons[g] || []).forEach((a) => { addonById[a.id] = a; }));
 
-function priceLine(line) {
+function menuEntry(settings, id) {
+  const m = (settings && settings.menu && settings.menu[id]) || {};
+  return { available: m.available !== false, price: m.price || null, sizes: m.sizes || null };
+}
+
+function priceLine(line, settings) {
   const item = itemById[line.id];
   if (!item || item.soon) return null;
+  const entry = menuEntry(settings, item.id);
+  if (!entry.available) return { unavailable: true, name: item.name };
   let unit;
   const parts = [item.name];
   if (item.sizes) {
     const size = line.size === 'L' ? 'L' : 'M';
-    unit = item.sizes[size];
+    const override = entry.sizes && entry.sizes[size];
+    unit = Number(override) > 0 ? Number(override) : item.sizes[size];
     parts.push(size === 'L' ? 'كبير' : 'وسط');
   } else {
-    unit = item.price;
+    unit = Number(entry.price) > 0 ? Number(entry.price) : item.price;
   }
   const addons = [];
   if (Array.isArray(line.addons)) {
     for (const aid of line.addons) {
       const a = addonById[aid];
       if (!a) continue;
-      // إضافات البرجر اللحمة للحمة بس والفراخ للفراخ بس
       if (aid === 'double-beef' && item.cat !== 'beef') continue;
       if (aid === 'double-chicken' && item.cat !== 'chicken') continue;
       if ((aid === 'combo') && item.cat !== 'beef' && item.cat !== 'chicken') continue;
@@ -243,37 +456,60 @@ function priceLine(line) {
   return { id: item.id, name: item.name, size: line.size || null, addons, qty, unit, total: unit * qty, label: parts.join(' + ') };
 }
 
-// كود متابعة قصير بيتقال في التليفون بسهولة (من غير حروف/أرقام متلخبطة)
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-function newTrackCode(n) {
-  const len = n || 6;
-  const b = crypto.randomBytes(len);
-  let s = '';
-  for (let i = 0; i < len; i++) s += CODE_ALPHABET[b[i] % CODE_ALPHABET.length];
-  return s;
-}
-function newTrackToken() {
-  return crypto.randomBytes(16).toString('hex');
+// رسوم الخدمة حسب الموديل المختار في الإعدادات
+function calcServiceFee(settings, subtotal, itemsCount) {
+  const model = settings.feeModel;
+  const v = Number(settings.feeValue) || 0;
+  if (!v || model === 'none') return { model: 'none', value: 0, amount: 0, chargedTo: 'none' };
+  if (model === 'fixed') return { model, value: v, amount: Math.round(v), chargedTo: 'customer' };
+  if (model === 'percent') return { model, value: v, amount: Math.round(subtotal * v / 100), chargedTo: 'shop' };
+  if (model === 'markup') return { model, value: v, amount: Math.round(v * itemsCount), chargedTo: 'customer' };
+  return { model: 'none', value: 0, amount: 0, chargedTo: 'none' };
 }
 
-function buildOrder(body) {
+async function buildOrder(body, settings) {
+  const s = settings || (await getSettings());
   const lines = [];
   for (const l of (body.items || [])) {
-    const priced = priceLine(l);
-    if (priced) lines.push(priced);
+    const priced = priceLine(l, s);
+    if (!priced) continue;
+    if (priced.unavailable) return { error: 'الصنف "' + priced.name + '" خلص دلوقتي — شيله من السلة وجرب تاني' };
+    lines.push(priced);
   }
   if (!lines.length) return { error: 'الأوردر فاضي أو فيه صنف غلط' };
-  const total = lines.reduce((s, l) => s + l.total, 0);
+
+  const area = (s.areas || []).find((a) => a.id === String(body.areaId || '')) || null;
+  if (!area) return { error: 'اختار منطقة التوصيل الأول' };
+  if (!area.active) return { error: 'المنطقة دي مش متاحة للتوصيل دلوقتي' };
+
+  const subtotal = lines.reduce((x, l) => x + l.total, 0);
+  if (s.minOrder && subtotal < s.minOrder) {
+    return { error: 'أقل أوردر ' + s.minOrder + ' جنيه — ناقصك ' + (s.minOrder - subtotal) + ' جنيه' };
+  }
+  const itemsCount = lines.reduce((x, l) => x + l.qty, 0);
+  const fee = calcServiceFee(s, subtotal, itemsCount);
+  const deliveryFee = Number(area.fee) || 0;
+  const total = subtotal + deliveryFee + (fee.chargedTo === 'customer' ? fee.amount : 0);
+
   const phone = normalizePhone(body.customer && body.customer.phone);
   if (!isValidEgyptianPhone(phone)) return { error: 'رقم الموبايل مش صحيح. اكتب رقم مصري 11 رقم يبدأ بـ 01' };
   const name = String((body.customer && body.customer.name) || '').trim().slice(0, 60);
   if (!name) return { error: 'اكتب اسمك' };
   const address = String((body.customer && body.customer.address) || '').trim().slice(0, 300);
   if (!address) return { error: 'اكتب العنوان بالتفصيل' };
+
   return {
     order: {
       id: 'CB-' + String(Math.floor(1000 + Math.random() * 9000)) + String(Math.floor(Math.random() * 10)),
-      lines, total,
+      lines,
+      subtotal,
+      deliveryFee,
+      serviceFee: fee.amount,
+      serviceFeeModel: fee.model,
+      serviceFeeValue: fee.value,
+      serviceFeeChargedTo: fee.chargedTo,
+      total,
+      area: { id: area.id, name: area.name },
       customer: {
         name, phone, address,
         notes: String((body.customer && body.customer.notes) || '').trim().slice(0, 300),
@@ -288,14 +524,29 @@ function buildOrder(body) {
   };
 }
 
-// اللي بيشوفه العميل في صفحة المتابعة (من غير عنوان كامل ولا ملاحظات)
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newTrackCode(n) {
+  const len = n || 6;
+  const b = crypto.randomBytes(len);
+  let s = '';
+  for (let i = 0; i < len; i++) s += CODE_ALPHABET[b[i] % CODE_ALPHABET.length];
+  return s;
+}
+function newTrackToken() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
 function publicOrder(o) {
   return {
     id: o.id,
     status: o.status,
     etaMinutes: o.etaMinutes,
     lines: o.lines,
+    subtotal: o.subtotal != null ? o.subtotal : o.total,
+    deliveryFee: o.deliveryFee || 0,
+    serviceFee: o.serviceFeeChargedTo === 'customer' ? o.serviceFee : 0,
     total: o.total,
+    area: o.area || null,
     history: o.history,
     createdAt: o.createdAt,
     customer: {
@@ -306,10 +557,7 @@ function publicOrder(o) {
   };
 }
 
-// ---------- إيميل صاحب المطعم (EmailJS — يبعت من جيميل صاحب المطعم نفسه) ----------
-// كل القيم من Environment Variables على Vercel (مش في الكود، والريبو عام):
-//   EMAILJS_SERVICE_ID / EMAILJS_TEMPLATE_ID / EMAILJS_PUBLIC_KEY
-//   EMAILJS_PRIVATE_KEY (اختياري — لو مفعّل "Use Private Key" في Account → Security)
+// ---------- الإيميل (EmailJS) ----------
 const EMAILJS_SERVICE_ID = String(process.env.EMAILJS_SERVICE_ID || '').trim();
 const EMAILJS_TEMPLATE_ID = String(process.env.EMAILJS_TEMPLATE_ID || '').trim();
 const EMAILJS_PUBLIC_KEY = String(process.env.EMAILJS_PUBLIC_KEY || '').trim();
@@ -334,23 +582,27 @@ async function emailjsSend(subject, message) {
   return { ok: false, status: r.status, response: String(t).slice(0, 300) };
 }
 
+function orderText(order, baseUrl) {
+  const rows = order.lines.map((l) => `${l.qty} × ${l.label} = ${l.total} جنيه`).join('\n');
+  const feeLine = order.serviceFee && order.serviceFeeChargedTo === 'customer' ? `\nرسوم خدمة: ${order.serviceFee} جنيه` : '';
+  return `أوردر جديد ${order.id}\n\n` +
+    `الاسم: ${order.customer.name}\nالموبايل: 0${order.customer.phone}\n` +
+    `المنطقة: ${order.area ? order.area.name : '-'}\nالعنوان: ${order.customer.address}\n` +
+    (order.customer.notes ? `ملاحظات: ${order.customer.notes}\n` : '') +
+    `\nالأصناف:\n${rows}\n\n` +
+    `الأصناف: ${order.subtotal != null ? order.subtotal : order.total} جنيه\n` +
+    `التوصيل: ${order.deliveryFee || 0} جنيه${feeLine}\n` +
+    `الإجمالي: ${order.total} جنيه (كاش عند الاستلام)\n\n` +
+    `كود متابعة العميل: ${order.trackCode || ''}\n` +
+    `تأكيد الأوردر من هنا: ${baseUrl}/api/confirm?id=${encodeURIComponent(order.id)}&s=${signAction('confirm', order.id)}\n\n` +
+    `لوحة الإدارة: ${baseUrl}/${ADMIN_PAGE}\nلينك متابعة العميل: ${baseUrl}/?t=${encodeURIComponent(order.trackToken || '')}\n`;
+}
+
 async function sendOwnerEmail(order, baseUrl) {
   if (process.env.CUBA_NO_EMAIL === '1') return { ok: false, skipped: 'disabled' };
   if (!emailConfigured) return { ok: false, skipped: 'not-configured' };
-  const confirmUrl = baseUrl + '/api/confirm?id=' + encodeURIComponent(order.id) + '&s=' + signAction('confirm', order.id);
-  const panelUrl = baseUrl + '/owner.html';
-  const trackUrl = baseUrl + '/?t=' + encodeURIComponent(order.trackToken || '');
-  const rows = order.lines.map((l) => `${l.qty} × ${l.label} = ${l.total} جنيه`).join('\n');
-  const message =
-    `أوردر جديد ${order.id}\n\n` +
-    `الاسم: ${order.customer.name}\nالموبايل: 0${order.customer.phone}\nالعنوان: ${order.customer.address}\n` +
-    (order.customer.notes ? `ملاحظات: ${order.customer.notes}\n` : '') +
-    `\nالأصناف:\n${rows}\n\nالإجمالي: ${order.total} جنيه (كاش عند الاستلام)\n\n` +
-    `كود متابعة العميل: ${order.trackCode || ''}\n` +
-    `تأكيد الأوردر من هنا: ${confirmUrl}\n\n` +
-    `لوحة الأوردرات: ${panelUrl}\nلينك متابعة العميل: ${trackUrl}\n`;
   try {
-    return await emailjsSend(`أوردر جديد ${order.id} — كوبا برجر (${order.total} جنيه)`, message);
+    return await emailjsSend(`أوردر جديد ${order.id} — كوبا برجر (${order.total} جنيه)`, orderText(order, baseUrl));
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }
@@ -359,11 +611,7 @@ async function sendOwnerEmail(order, baseUrl) {
 async function sendTestEmail(baseUrl) {
   if (process.env.CUBA_NO_EMAIL === '1') return { ok: false, skipped: 'disabled' };
   if (!emailConfigured) return { ok: false, skipped: 'not-configured' };
-  const message =
-    `ده إيميل تجريبي من موقع كوبا برجر.\n\n` +
-    `لو وصلَك الإيميل ده، يبقى إشعارات الأوردرات شغالة تمام.\n\n` +
-    `الوقت: ${new Date().toLocaleString('ar-EG')}\n` +
-    `لوحة الأوردرات: ${baseUrl}/owner.html\n`;
+  const message = `ده إيميل تجريبي من موقع كوبا برجر.\n\nلو وصلَك، يبقى إشعارات الأوردرات شغالة.\n\nالوقت: ${new Date().toLocaleString('ar-EG')}\nلوحة الإدارة: ${baseUrl}/${ADMIN_PAGE}\n`;
   try {
     return await emailjsSend('✅ إيميل تجريبي — كوبا برجر', message);
   } catch (e) {
@@ -371,6 +619,57 @@ async function sendTestEmail(baseUrl) {
   }
 }
 
+// ---------- تليجرام ----------
+const TG_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+const TG_CHAT = String(process.env.TELEGRAM_CHAT_ID || '').trim();
+const telegramConfigured = !!(TG_TOKEN && TG_CHAT);
+
+async function tgApi(method, payload) {
+  const r = await fetch('https://api.telegram.org/bot' + TG_TOKEN + '/' + method, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) return { ok: false, status: r.status, response: String(j.description || '').slice(0, 300) };
+  return { ok: true, result: j.result };
+}
+
+async function sendTelegramOrder(order, baseUrl) {
+  if (process.env.CUBA_NO_TELEGRAM === '1') return { ok: false, skipped: 'disabled' };
+  if (!telegramConfigured) return { ok: false, skipped: 'not-configured' };
+  const text = orderText(order, baseUrl).replace(/\n\nتأكيد الأوردر من هنا:[\s\S]*$/, '');
+  try {
+    return await tgApi('sendMessage', {
+      chat_id: TG_CHAT,
+      text,
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: [[
+          { text: '✅ تأكيد', callback_data: 'ok:' + order.id },
+          { text: '❌ رفض', callback_data: 'no:' + order.id },
+        ], [
+          { text: '🛵 خرج للتوصيل', callback_data: 'out:' + order.id },
+          { text: '✅ اتسلم', callback_data: 'done:' + order.id },
+        ]],
+      },
+    });
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function sendTelegramTest() {
+  if (process.env.CUBA_NO_TELEGRAM === '1') return { ok: false, skipped: 'disabled' };
+  if (!telegramConfigured) return { ok: false, skipped: 'not-configured' };
+  try {
+    return await tgApi('sendMessage', { chat_id: TG_CHAT, text: '✅ تجربة من موقع كوبا برجر — الإشعارات شغالة.\n' + new Date().toLocaleString('ar-EG') });
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+// ---------- أدوات ----------
 function baseUrlOf(req) {
   const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
   const host = req.headers['x-forwarded-host'] || req.headers.host || '';
@@ -389,12 +688,14 @@ function clientIp(req) {
 }
 
 module.exports = {
-  MENU, OWNER_EMAIL, hasKV, ownerConfigured, emailConfigured,
+  MENU, OWNER_EMAIL, hasKV, hasSupabase, hasStore, ADMIN_PAGE, ownerConfigured, accountsConfigured, emailConfigured, telegramConfigured,
   saveOrder, getOrder, listOrders, listOrdersByPhone,
   getOrderByTrackToken, getOrderByTrackCode,
+  getSettings, saveSettings, publicSettings, mergeSettings,
   normalizePhone, isValidEgyptianPhone, rateLimitOk,
   buildOrder, publicOrder, sendOwnerEmail, sendTestEmail,
-  checkOwnerKey, makeSession, verifySession, signAction, verifyAction,
-  bearerToken, requireOwner, baseUrlOf,
-  json, clientIp, updateOrder,
+  sendTelegramOrder, sendTelegramTest, tgApi,
+  checkOwnerKey, checkLogin, makeSession, readSession, verifySession, signAction, verifyAction,
+  bearerToken, requireOwner, baseUrlOf, orderText,
+  json, clientIp, updateOrder, maskPhone, maskAddress, newTrackCode,
 };
