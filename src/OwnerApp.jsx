@@ -443,7 +443,7 @@ function Admin({ who, onLogout }) {
     if (r.error) { if (!silent) setErr(r.error); return; }
     setErr('');
     setOrders(r.orders);
-    if (r.settings) setSettings(r.settings);
+    if (r.settings) setSettings((prev) => (prev && prev.updatedAt === r.settings.updatedAt ? prev : r.settings));
     setFlags({ emailConfigured: r.emailConfigured !== false, telegramConfigured: r.telegramConfigured !== false });
     setUpdated(new Date().toLocaleTimeString('ar-EG'));
     const ids = new Set(r.orders.map((o) => o.id));
