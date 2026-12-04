@@ -782,7 +782,12 @@ async function tgApi(method, payload) {
 async function sendTelegramOrder(order, baseUrl) {
   if (process.env.CUBA_NO_TELEGRAM === '1') return { ok: false, skipped: 'disabled' };
   if (!telegramConfigured) return { ok: false, skipped: 'not-configured' };
-  const text = orderText(order, baseUrl).replace(/\n\nتأكيد الأوردر من هنا:[\s\S]*$/, '');
+  const text = `أوردر جديد ${order.id}\n\n` +
+    `الاسم: ${order.customer.name}\n` +
+    `العنوان: ${order.customer.address}\n` +
+    `الموبايل: 0${order.customer.phone}\n\n` +
+    order.lines.map((l) => `${l.qty} × ${l.label}`).join('\n') +
+    `\n\nالإجمالي: ${order.total} جنيه`;
   try {
     return await tgApi('sendMessage', {
       chat_id: TG_CHAT,
