@@ -143,7 +143,7 @@ async function updateOrder(order) {
   }
 }
 
-async function getOrder(id) {
+async function getOrderRaw(id) {
   if (hasSupabase) {
     const rows = await sb('cuba_orders?id=eq.' + encodeURIComponent(id) + '&select=data&limit=1');
     return rows && rows[0] ? rows[0].data : null;
@@ -155,10 +155,61 @@ async function getOrder(id) {
   return mem.orders.get(id) || null;
 }
 
+
+// ===== تحريك الأوردر أوتوماتيك بعد التأكيد (lazy: بيتحسب عند أي قراءة + cron يومي) =====
+// confirmed --X دقيقة--> out --Y دقيقة--> delivered. أي تغيير يدوي بيكسب: الوقت بيتحسب من آخر تغيير في التاريخ،
+// وأي حالة تانية (ملغي/اتسلم/جديد) مفيش فيها تحريك.
+function advanceOrder(o, s, nowMs) {
+  if (!o || !s || !s.autoAdvance || !Array.isArray(o.history)) return false;
+  let changed = false;
+  for (let guard = 0; guard < 3; guard++) {
+    if (o.status !== 'confirmed' && o.status !== 'out') break;
+    const last = o.history[o.history.length - 1];
+    if (!last || last.status !== o.status) break;
+    const t0 = new Date(last.at).getTime();
+    if (!Number.isFinite(t0)) break;
+    const mins = o.status === 'confirmed' ? s.outAfterMin : s.deliveredAfterMin;
+    const due = t0 + mins * 60000;
+    if (nowMs < due) break;
+    const next = o.status === 'confirmed' ? 'out' : 'delivered';
+    o.status = next;
+    if (next === 'out') o.etaMinutes = s.deliveredAfterMin;
+    o.history.push({ status: next, at: new Date(due).toISOString(), by: 'auto' });
+    changed = true;
+  }
+  return changed;
+}
+
+let settleCache = { at: 0, s: null };
+async function settleSettings() {
+  if (settleCache.s && Date.now() - settleCache.at < 5000) return settleCache.s;
+  const s = await getSettings();
+  settleCache = { at: Date.now(), s };
+  return s;
+}
+function settleCacheReset() { settleCache = { at: 0, s: null }; }
+
+async function settle(o) {
+  if (!o || (o.status !== 'confirmed' && o.status !== 'out')) return o;
+  try {
+    const s = await settleSettings();
+    if (advanceOrder(o, s, Date.now())) await updateOrder(o);
+  } catch (e) { /* القراءة تكمّل حتى لو التحريك فشل */ }
+  return o;
+}
+async function settleAll(list) {
+  for (const o of list) await settle(o);
+  return list;
+}
+
+async function getOrder(id) {
+  return settle(await getOrderRaw(id));
+}
+
 async function findByField(field, value) {
   if (hasSupabase) {
     const rows = await sb('cuba_orders?data->>' + field + '=eq.' + encodeURIComponent(value) + '&select=data&limit=1');
-    return rows && rows[0] ? rows[0].data : null;
+    return rows && rows[0] ? settle(rows[0].data) : null;
   }
   return null;
 }
@@ -193,7 +244,7 @@ async function listOrders(limit) {
   const max = Math.min(limit || 300, 500);
   if (hasSupabase) {
     const rows = await sb('cuba_orders?select=data&order=created_at.desc&limit=' + max);
-    return (rows || []).map((r) => r.data).filter(Boolean);
+    return settleAll((rows || []).map((r) => r.data).filter(Boolean));
   }
   let ids;
   if (hasKV) {
@@ -213,7 +264,7 @@ async function listOrders(limit) {
 async function listOrdersByPhone(phone) {
   if (hasSupabase) {
     const rows = await sb('cuba_orders?data->customer->>phone=eq.' + encodeURIComponent(phone) + '&select=data&order=created_at.desc&limit=200');
-    if (rows && rows.length) return rows.map((r) => r.data).filter((o) => o && o.customer && o.customer.phone === phone);
+    if (rows && rows.length) return settleAll(rows.map((r) => r.data).filter((o) => o && o.customer && o.customer.phone === phone));
   }
   const all = await listOrders(200);
   return all.filter((o) => o.customer && o.customer.phone === phone);
@@ -231,6 +282,9 @@ const DEFAULT_SETTINGS = {
   shopOpen: true,
   shopMode: 'auto', // auto (حسب المواعيد) | open (مفتوح دلوقتي) | closed (مقفول دلوقتي)
   hoursEnabled: true,
+  autoAdvance: true, // بعد التأكيد: يتحرك لوحده
+  outAfterMin: 30, // دقايق من التأكيد لحد خرج للتوصيل
+  deliveredAfterMin: 30, // دقايق من خرج للتوصيل لحد اتسلم
   openAt: '15:00',
   closeAt: '01:00',
   closedMessage: 'المطعم قافل دلوقتي — بنستقبل الطلبات من 3 العصر لـ 1 بالليل',
@@ -273,6 +327,9 @@ function mergeSettings(raw) {
   if (raw && raw.shopMode === undefined && raw.shopOpen === false) s.shopMode = 'closed';
   if (!['auto', 'open', 'closed'].includes(s.shopMode)) s.shopMode = 'auto';
   s.hoursEnabled = s.hoursEnabled !== false;
+  s.autoAdvance = s.autoAdvance !== false;
+  s.outAfterMin = Math.min(600, Math.max(1, Math.round(Number(s.outAfterMin)) || 30));
+  s.deliveredAfterMin = Math.min(600, Math.max(1, Math.round(Number(s.deliveredAfterMin)) || 30));
   if (s.closedMessage === 'المطعم قافل دلوقتي — بنستقبل الطلبات من 12 الظهر لـ 2 بالليل') s.closedMessage = DEFAULT_SETTINGS.closedMessage;
   if (!Array.isArray(s.customItems)) s.customItems = [];
   if (!Array.isArray(s.areas)) s.areas = DEFAULT_AREAS.slice();
@@ -299,6 +356,7 @@ async function getSettings() {
 
 async function saveSettings(patch) {
   const cur = await getSettings();
+  settleCacheReset();
   const next = mergeSettings(Object.assign({}, cur, patch || {}, { updatedAt: new Date().toISOString() }));
   if (hasSupabase) {
     await sb('cuba_settings?on_conflict=key', {
@@ -327,6 +385,9 @@ function publicSettings(s) {
     shopOpen: s.shopOpen,
     shopMode: s.shopMode,
     hoursEnabled: s.hoursEnabled,
+    autoAdvance: s.autoAdvance,
+    outAfterMin: s.outAfterMin,
+    deliveredAfterMin: s.deliveredAfterMin,
     openAt: s.openAt,
     closeAt: s.closeAt,
     customItems: s.customItems,
@@ -782,3 +843,4 @@ module.exports = {
   bearerToken, requireOwner, baseUrlOf, orderText,
   json, clientIp, updateOrder, maskPhone, maskAddress, newTrackCode,
 };
+module.exports.advanceOrder = advanceOrder;

@@ -97,6 +97,15 @@ function OrderCard({ order, onAction, onReject, onDelete }) {
       </div>
       {order.customer.notes && <div className="oc-addr">ملاحظات: {order.customer.notes}</div>}
       {order.reason && <div className="oc-addr">سبب الرفض: {order.reason}</div>}
+      {(order.history || []).length > 1 && (
+        <div className="oc-hist">
+          {order.history.map((h, i) => (
+            <span key={i} className={'hist-chip' + (h.by === 'auto' ? ' auto' : '')}>
+              {OWNER_STATUS[h.status] || h.status} {new Date(h.at).toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' })}{h.by === 'auto' ? ' · تلقائي' : ''}
+            </span>
+          ))}
+        </div>
+      )}
       {order.trackCode && (
         <div className="oc-track">
           <span>كود المتابعة: <b>{order.trackCode}</b></span>
@@ -460,6 +469,9 @@ function AreasTab({ settings, onSave }) {
 function SettingsTab({ settings, onSave, flags }) {
   const [shopMode, setShopMode] = useState((settings && settings.shopMode) || 'auto');
   const [hoursEnabled, setHoursEnabled] = useState(!settings || settings.hoursEnabled !== false);
+  const [autoAdvance, setAutoAdvance] = useState(!settings || settings.autoAdvance !== false);
+  const [outAfter, setOutAfter] = useState(settings ? settings.outAfterMin : 30);
+  const [delAfter, setDelAfter] = useState(settings ? settings.deliveredAfterMin : 30);
   const [openAt, setOpenAt] = useState((settings && settings.openAt) || '15:00');
   const [closeAt, setCloseAt] = useState((settings && settings.closeAt) || '01:00');
   const [closedMessage, setClosedMessage] = useState((settings && settings.closedMessage) || '');
@@ -474,13 +486,14 @@ function SettingsTab({ settings, onSave, flags }) {
   useEffect(() => {
     if (!settings) return;
     setShopMode(settings.shopMode || 'auto'); setHoursEnabled(settings.hoursEnabled !== false);
+    setAutoAdvance(settings.autoAdvance !== false); setOutAfter(settings.outAfterMin || 30); setDelAfter(settings.deliveredAfterMin || 30);
     setOpenAt(settings.openAt || '15:00'); setCloseAt(settings.closeAt || '01:00'); setClosedMessage(settings.closedMessage || '');
     setFeeModel(settings.feeModel || 'fixed'); setFeeValue(settings.feeValue || 0); setMinOrder(settings.minOrder || 0);
   }, [settings]);
 
   const save = async () => {
     setBusy(true); setMsg('');
-    const r = await onSave({ shopMode, hoursEnabled, openAt, closeAt, closedMessage, feeModel, feeValue: Number(feeValue) || 0, minOrder: Number(minOrder) || 0 });
+    const r = await onSave({ shopMode, hoursEnabled, autoAdvance, outAfterMin: Number(outAfter) || 30, deliveredAfterMin: Number(delAfter) || 30, openAt, closeAt, closedMessage, feeModel, feeValue: Number(feeValue) || 0, minOrder: Number(minOrder) || 0 });
     setBusy(false);
     setMsg(r.error ? '' + r.error : 'اتحدثت الإعدادات');
     setTimeout(() => setMsg(''), 2500);
@@ -509,6 +522,16 @@ function SettingsTab({ settings, onSave, flags }) {
         <div className="field" style={{ flex: 1 }}><label>بيقفل الساعة</label><input type="time" value={closeAt} onChange={(e) => setCloseAt(e.target.value)} /></div>
       </div>
       <label className="chk"><input type="checkbox" checked={hoursEnabled} onChange={(e) => setHoursEnabled(e.target.checked)} /> استخدم المواعيد في الوضع التلقائي</label>
+
+      <div className="field">
+        <label>تحريك الأوردر تلقائي بعد التأكيد</label>
+        <label className="chk"><input type="checkbox" checked={autoAdvance} onChange={(e) => setAutoAdvance(e.target.checked)} /> شغّل التحريك التلقائي (التأكيد بس يدوي)</label>
+        <div className="admin-row">
+          <div className="field" style={{ flex: 1 }}><label>يخرج للتوصيل بعد (دقيقة من التأكيد)</label><input type="number" min={1} max={600} value={outAfter} onChange={(e) => setOutAfter(e.target.value)} disabled={!autoAdvance} /></div>
+          <div className="field" style={{ flex: 1 }}><label>يتسلم بعد (دقيقة من خروجه)</label><input type="number" min={1} max={600} value={delAfter} onChange={(e) => setDelAfter(e.target.value)} disabled={!autoAdvance} /></div>
+        </div>
+        <small style={{ color: 'var(--muted)' }}>أي تغيير يدوي منك بيكسب، والعدّاد بيبدأ من آخر تغيير. بيشتغل من غير ما الصفحة تكون مفتوحة.</small>
+      </div>
 
       <div className="field"><label>رسالة وقت الإغلاق</label><input value={closedMessage} onChange={(e) => setClosedMessage(e.target.value)} /></div>
 

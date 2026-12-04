@@ -10,6 +10,10 @@ function randomCode() {
 }
 
 module.exports = async function handler(req, res) {
+  if (req.method === 'GET' && req.query && req.query.sweep) {
+    // cron يومي: بيطبّق التحريك التلقائي على الأوردرات المتأخرة (مفيش بيانات بترجع)
+    try { const l = await lib.listOrders(300); return lib.json(res, 200, { ok: true, checked: l.length }); } catch (e) { return lib.json(res, 500, { ok: false }); }
+  }
   if (req.method === 'GET') {
     const session = lib.requireOwner(req, res);
     if (!session) return;

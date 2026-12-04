@@ -18,7 +18,7 @@ module.exports = async function handler(req, res) {
       return lib.json(res, 400, { error: 'بيانات مش مفهومة' });
     }
     const patch = {};
-    ['shopMode', 'hoursEnabled', 'openAt', 'closeAt', 'closedMessage', 'feeModel', 'feeValue', 'minOrder', 'areas', 'menu', 'customItems'].forEach((k) => {
+    ['shopMode', 'hoursEnabled', 'autoAdvance', 'outAfterMin', 'deliveredAfterMin', 'openAt', 'closeAt', 'closedMessage', 'feeModel', 'feeValue', 'minOrder', 'areas', 'menu', 'customItems'].forEach((k) => {
       if (body[k] !== undefined) patch[k] = body[k];
     });
     if (patch.areas && Array.isArray(patch.areas)) {
@@ -30,6 +30,8 @@ module.exports = async function handler(req, res) {
       })).filter((a) => a.name);
     }
     if (patch.shopMode !== undefined && !['auto', 'open', 'closed'].includes(patch.shopMode)) delete patch.shopMode;
+    if (patch.autoAdvance !== undefined) patch.autoAdvance = patch.autoAdvance !== false;
+    ['outAfterMin', 'deliveredAfterMin'].forEach((k) => { if (patch[k] !== undefined) { const n = Math.round(Number(patch[k])); if (n >= 1 && n <= 600) patch[k] = n; else delete patch[k]; } });
     if (patch.hoursEnabled !== undefined) patch.hoursEnabled = patch.hoursEnabled !== false;
     ['openAt', 'closeAt'].forEach((k) => { if (patch[k] !== undefined && !/^\d{1,2}:\d{2}$/.test(String(patch[k]))) delete patch[k]; });
     if (patch.customItems !== undefined) {
