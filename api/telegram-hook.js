@@ -35,6 +35,16 @@ module.exports = async function handler(req, res) {
     return lib.json(res, 200, { ok: true });
   }
 
+  // ضغطة قديمة متأخرة ما ترجّعش الأوردر لورا (خصوصًا مع التحريك التلقائي)
+  const RANK = { new: 0, confirmed: 1, out: 2, delivered: 3 };
+  const stale = status === 'cancelled'
+    ? (order.status === 'delivered' || order.status === 'cancelled')
+    : (order.status === 'cancelled' || RANK[status] <= RANK[order.status]);
+  if (stale) {
+    await lib.tgApi('answerCallbackQuery', { callback_query_id: cq.id, text: 'الأوردر دلوقتي: ' + (LABEL[order.status] || order.status) }).catch(function () {});
+    return lib.json(res, 200, { ok: true, id: order.id, status: order.status, ignored: true });
+  }
+
   order.status = status;
   if (status === 'out') order.etaMinutes = order.etaMinutes || 30;
   order.history.push({ status, at: new Date().toISOString(), by: 'telegram', source: 'telegram' });
