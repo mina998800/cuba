@@ -605,3 +605,12 @@ img { user-select: none; }
 .chk { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: var(--ink-2); margin: 6px 0 12px; }
 
 .oc-hist{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.hist-chip{font-size:11px;padding:3px 8px;border-radius:999px;background:rgba(255,255,255,.06);color:var(--muted)}.hist-chip.auto{background:rgba(245,196,81,.12);color:var(--gold)}
+
+.cust-card{border:1px solid var(--line,rgba(255,255,255,.08));border-radius:14px;background:rgba(255,255,255,.03);margin-bottom:10px;overflow:hidden;width:100%}
+.cust-head{display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:pointer}
+.cust-body{padding:4px 14px 14px;border-top:1px solid rgba(255,255,255,.06)}
+.cust-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}
+.cust-stats div{background:rgba(255,255,255,.05);border-radius:10px;padding:8px;text-align:center}
+.cust-stats b{display:block;color:var(--gold);font-size:15px}.cust-stats small{font-size:11px;color:var(--muted)}
+.cust-orders{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.cust-order{background:rgba(255,255,255,.04);border-radius:12px;padding:10px 12px}

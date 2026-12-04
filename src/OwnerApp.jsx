@@ -387,6 +387,8 @@ function CustomersTab() {
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState('');
   const [ask, setAsk] = useState('');
+  const [open, setOpen] = useState('');
+  const [q, setQ] = useState('');
   const load = async () => {
     const r = await ownerCustomers();
     setRows(r.customers); setErr(r.error || '');
@@ -394,28 +396,63 @@ function CustomersTab() {
   useEffect(() => { load(); }, []);
   const del = async (phone) => {
     const r = await ownerDelete('customer', phone);
-    if (r.ok) { setAsk(''); load(); } else { setErr(r.error); setAsk(''); }
+    if (r.ok) { setAsk(''); setOpen(''); load(); } else { setErr(r.error); setAsk(''); }
   };
+  const tm = (d) => (d ? new Date(d).toLocaleString('ar-EG', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—');
+  const list = (rows || []).filter((c) => !q.trim() || (c.name || '').includes(q.trim()) || (c.phone || '').includes(q.trim().replace(/^0/, '')));
   return (
     <div>
-      <p className="sub">بيانات العملاء المحفوظة من الأوردرات (الاسم، الموبايل، العنوان). المسح هنا بيمسح بيانات العميل من جدول العملاء بس، والأوردرات القديمة بتتمسح من تاب الأوردرات.</p>
+      <p className="sub">كل عميل ليه ملف بالموبايل والاسم، فيه كل أوردراته بالتفصيل. الأوردر الجديد بنفس الرقم بيتضاف لنفس الملف لوحده.</p>
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="دور بالاسم أو الموبايل" className="search" style={{ marginBottom: 12, width: '100%' }} />
       {err && <div className="form-err">{err}</div>}
-      {rows && rows.length === 0 && <div className="empty-note">مفيش عملاء لسه</div>}
+      {rows && list.length === 0 && <div className="empty-note">مفيش عملاء</div>}
       <div className="area-list">
-        {(rows || []).map((c) => (
-          <div className="area-row" key={c.phone} style={{ flexWrap: 'wrap' }}>
-            <div style={{ flex: 1, minWidth: 180 }}>
-              <strong>{c.name || '—'}</strong> · <span dir="ltr">{c.phone}</span>
-              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{c.address || ''}</div>
-              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{c.orders_count || 0} أوردر · {fmt(Number(c.total_spent) || 0)}</div>
+        {list.map((c) => (
+          <div className="cust-card" key={c.phone}>
+            <div className="cust-head" onClick={() => setOpen(open === c.phone ? '' : c.phone)}>
+              <div style={{ flex: 1, minWidth: 180 }}>
+                <strong>{c.name || '—'}</strong> · <span dir="ltr">0{c.phone}</span>
+                <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{c.ordersCount} أوردر · {fmt(c.totalSpent)} · آخر أوردر {tm(c.lastOrderAt)}</div>
+              </div>
+              <span className="mini-btn">{open === c.phone ? '▲' : '▼'}</span>
             </div>
-            {ask === c.phone ? (
-              <>
-                <button className="cancel" onClick={() => del(c.phone)}>أيوه امسح</button>
-                <button className="mini-btn" onClick={() => setAsk('')}>لأ</button>
-              </>
-            ) : (
-              <button className="mini-btn" onClick={() => setAsk(c.phone)}>🗑 حذف</button>
+            {open === c.phone && (
+              <div className="cust-body">
+                <div className="cust-stats">
+                  <div><b>{c.ordersCount}</b><small>أوردر</small></div>
+                  <div><b>{fmt(c.totalSpent)}</b><small>إجمالي الصرف</small></div>
+                  <div><b>{fmt(c.avgOrder)}</b><small>متوسط الأوردر</small></div>
+                  <div><b>{c.cancelledCount}</b><small>ملغي</small></div>
+                </div>
+                <div className="oc-addr">أول أوردر: {tm(c.firstOrderAt)} · آخر أوردر: {tm(c.lastOrderAt)}</div>
+                {c.top.length > 0 && <div className="oc-addr">بيطلب كتير: {c.top.map((t) => t.label + ' (' + t.qty + ')').join('، ')}</div>}
+                {c.addresses.length > 0 && <div className="oc-addr">العناوين: {c.addresses.join(' | ')}</div>}
+                <a className="mini-btn" href={'tel:+2' + c.phone} style={{ display: 'inline-block', margin: '6px 0' }}>📞 اتصل</a>
+                <div className="cust-orders">
+                  {c.orders.map((o) => (
+                    <div className="cust-order" key={o.id}>
+                      <div className="oc-head"><b>{o.id}</b><span className={'status-pill ' + (STATUS_CLS[o.status] || 'local')}>{OWNER_STATUS[o.status] || o.status}</span></div>
+                      <div className="oc-addr">{tm(o.createdAt)}{o.area ? ' — ' + o.area : ''}</div>
+                      <div className="oc-addr">{o.address}</div>
+                      <div className="oc-lines">{o.lines.map((l, i) => <div key={i}>{l.qty} × {l.label} — {l.total} {MENU.currency}</div>)}</div>
+                      <div className="oc-addr">توصيل {o.deliveryFee} · الإجمالي <b>{o.total} {MENU.currency}</b></div>
+                      {o.notes && <div className="oc-addr">ملاحظات: {o.notes}</div>}
+                      <div className="oc-hist">{o.history.map((h, i) => <span key={i} className={'hist-chip' + (h.by === 'auto' ? ' auto' : '')}>{OWNER_STATUS[h.status] || h.status} {tm(h.at)}{h.by === 'auto' ? ' · تلقائي' : ''}</span>)}</div>
+                    </div>
+                  ))}
+                </div>
+                {ask === c.phone ? (
+                  <div className="reject-box">
+                    <div className="oc-addr">هيتمسح ملف {c.name || 'العميل'} و{c.orders.length} أوردر بتوعه نهائيًا. متأكد؟</div>
+                    <div className="row">
+                      <button className="cancel" onClick={() => del(c.phone)}>أيوه امسح كل حاجة</button>
+                      <button className="mini-btn" onClick={() => setAsk('')}>لأ</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button className="mini-btn" onClick={() => setAsk(c.phone)}>🗑 حذف العميل وأوردراته</button>
+                )}
+              </div>
             )}
           </div>
         ))}

@@ -80,9 +80,13 @@ module.exports = async function handler(req, res) {
   await lib.tgApi('answerCallbackQuery', { callback_query_id: cq.id, text: 'تم: ' + LABEL[status] }).catch(function () {});
   const msg = cq.message || {};
   if (msg.chat && msg.message_id) {
-    const text = String(msg.text || '') + '\n\n➡️ ' + LABEL[status] + ' (' + new Date().toLocaleTimeString('ar-EG') + ')';
-    await lib.tgApi('editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id, text: text, disable_web_page_preview: true }).catch(function () {});
+    order.tgMessages = order.tgMessages || [];
+    if (!order.tgMessages.some((m) => String(m.chat_id) === String(msg.chat.id) && m.message_id === msg.message_id)) {
+      order.tgMessages.push({ chat_id: String(msg.chat.id), message_id: msg.message_id });
+      await lib.updateOrder(order);
+    }
   }
+  await lib.syncTelegram(order);
 
   return lib.json(res, 200, { ok: true, id: order.id, status: order.status });
 };

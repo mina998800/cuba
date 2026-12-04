@@ -71,6 +71,7 @@ module.exports = async function handler(req, res) {
 
   order.email = email.ok ? 'sent' : (email.skipped || 'failed');
   order.emailError = email.ok ? '' : String(email.error || (email.status ? email.status + ' ' + (email.response || '') : '')).slice(0, 200);
+  if (tg.messages) order.tgMessages = tg.messages;
   order.telegram = tg.ok ? 'sent' : (tg.skipped || 'failed');
   order.telegramError = tg.ok ? '' : String(tg.error || (tg.status ? tg.status + ' ' + (tg.response || '') : '')).slice(0, 200);
   try { await lib.updateOrder(order); } catch (e) { /* متسجل أصلًا */ }

@@ -193,7 +193,7 @@ async function settle(o) {
   if (!o || (o.status !== 'confirmed' && o.status !== 'out')) return o;
   try {
     const s = await settleSettings();
-    if (advanceOrder(o, s, Date.now())) await updateOrder(o);
+    if (advanceOrder(o, s, Date.now())) { await updateOrder(o); await syncTelegram(o); }
   } catch (e) { /* القراءة تكمّل حتى لو التحريك فشل */ }
   return o;
 }
@@ -800,34 +800,60 @@ async function tgTargets() {
   return ids;
 }
 
-async function sendTelegramOrder(order, baseUrl) {
-  if (process.env.CUBA_NO_TELEGRAM === '1') return { ok: false, skipped: 'disabled' };
-  if (!telegramConfigured) return { ok: false, skipped: 'not-configured' };
-  const text = `أوردر جديد ${order.id}\n\n` +
+const TG_LABEL = { confirmed: 'تم التأكيد', cancelled: 'تم الرفض', out: 'خرج للتوصيل', delivered: 'تم التسليم' };
+function tgAlertText(order) {
+  return `أوردر جديد ${order.id}\n\n` +
     `الاسم: ${order.customer.name}\n` +
     `العنوان: ${order.customer.address}\n` +
     `الموبايل: 0${order.customer.phone}\n\n` +
     order.lines.map((l) => `${l.qty} × ${l.label}`).join('\n') +
     `\n\nالإجمالي: ${order.total} جنيه`;
-  const markup = {
-    inline_keyboard: [[
-      { text: '✅ تأكيد', callback_data: 'ok:' + order.id },
-      { text: '❌ رفض', callback_data: 'no:' + order.id },
-    ], [
-      { text: '🛵 خرج للتوصيل', callback_data: 'out:' + order.id },
-      { text: '✅ اتسلم', callback_data: 'done:' + order.id },
-    ]],
-  };
+}
+function tgByLabel(order) {
+  const h = (order.history || [])[(order.history || []).length - 1] || {};
+  const by = String(h.by || '');
+  if (by === 'auto') return 'تلقائي';
+  if (by.startsWith('telegram:')) return by.slice(9);
+  if (by === 'telegram') return 'تليجرام';
+  if (by) return 'الأدمن';
+  return '';
+}
+function tgButtons(order) {
+  const id = order.id;
+  if (order.status === 'new') return [[{ text: '✅ تأكيد', callback_data: 'ok:' + id }, { text: '❌ رفض', callback_data: 'no:' + id }]];
+  if (order.status === 'confirmed') return [[{ text: '🛵 خرج للتوصيل', callback_data: 'out:' + id }, { text: '✅ اتسلم', callback_data: 'done:' + id }]];
+  if (order.status === 'out') return [[{ text: '✅ اتسلم', callback_data: 'done:' + id }]];
+  return [];
+}
+// بيحدّث كل نسخ رسالة الأوردر (الشات الخاص + الجروب): الحالة الجديدة وبواسطة مين، والأزرار المناسبة بس
+async function syncTelegram(order) {
+  if (!telegramConfigured || !order || !Array.isArray(order.tgMessages) || !order.tgMessages.length) return;
+  const who = tgByLabel(order);
+  const at = new Date().toLocaleTimeString('ar-EG', { timeZone: 'Africa/Cairo', hour: 'numeric', minute: '2-digit' });
+  const line = order.status === 'new' ? '' : `\n\n➡️ ${TG_LABEL[order.status] || order.status}${who ? ' بواسطة ' + who : ''} (${at})`;
+  const text = tgAlertText(order) + line;
+  for (const m of order.tgMessages) {
+    try {
+      await tgApi('editMessageText', { chat_id: m.chat_id, message_id: m.message_id, text, disable_web_page_preview: true, reply_markup: { inline_keyboard: tgButtons(order) } });
+    } catch (e) { /* مثلاً الرسالة اتعدلت قبل كده بنفس المحتوى */ }
+  }
+}
+
+async function sendTelegramOrder(order, baseUrl) {
+  if (process.env.CUBA_NO_TELEGRAM === '1') return { ok: false, skipped: 'disabled' };
+  if (!telegramConfigured) return { ok: false, skipped: 'not-configured' };
+  const text = tgAlertText(order);
+  const markup = { inline_keyboard: tgButtons({ id: order.id, status: 'new' }) };
   const targets = await tgTargets();
-  let first = null; let okCount = 0; let lastErr = null;
+  const messages = []; let lastErr = null;
   for (const chat of targets) {
     try {
       const r = await tgApi('sendMessage', { chat_id: chat, text, disable_web_page_preview: true, reply_markup: markup });
-      if (r && r.ok !== false) okCount++;
-      if (!first) first = r;
+      const mid = r && r.result && r.result.message_id;
+      if (r && r.ok !== false && mid) messages.push({ chat_id: String(chat), message_id: mid });
     } catch (e) { lastErr = String((e && e.message) || e); }
   }
-  if (okCount) return Object.assign({}, first || {}, { ok: true, sentTo: okCount });
+  if (messages.length) return { ok: true, sentTo: messages.length, messages };
   return { ok: false, error: lastErr || 'send failed' };
 }
 
@@ -876,3 +902,4 @@ module.exports.getTgState = getTgState;
 module.exports.setTgState = setTgState;
 module.exports.tgTargets = tgTargets;
 module.exports.TG_CHAT = TG_CHAT;
+module.exports.syncTelegram = syncTelegram;

@@ -31,6 +31,7 @@ module.exports = async function handler(req, res) {
   }
   order.history.push({ status, at: new Date().toISOString(), by: session.email, reason: status === 'cancelled' ? order.reason : undefined });
   await lib.updateOrder(order);
+  try { await lib.syncTelegram(order); } catch (e) { /* ثانوي */ }
 
   return lib.json(res, 200, { ok: true, id: order.id, status: order.status, etaMinutes: order.etaMinutes });
 };
