@@ -103,15 +103,28 @@ async function upsertCustomer(order) {
   });
 }
 
-async function syncMenuTable(menu) {
-  const ids = Object.keys(menu || {});
-  for (const id of ids) {
-    const m = menu[id] || {};
-    const patch = { available: m.available !== false, updated_at: new Date().toISOString() };
-    if (Number(m.price) > 0) patch.price = Number(m.price);
-    if (m.sizes && Number(m.sizes.M) > 0) patch.price_m = Number(m.sizes.M);
-    if (m.sizes && Number(m.sizes.L) > 0) patch.price_l = Number(m.sizes.L);
-    await sb('cuba_menu?id=eq.' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(patch) });
+async function syncMenuTable(settings) {
+  const ov = settings.menu || {};
+  const imap = effectiveItemMap(settings);
+  const rows = Object.values(imap).map((i) => {
+    const o = ov[i.id] || {};
+    const sz = i.sizes || {};
+    const osz = o.sizes || {};
+    return {
+      id: i.id, category: i.cat, name: i.name, description: i.desc || '',
+      price: i.sizes ? null : (Number(o.price) > 0 ? Number(o.price) : (Number(i.price) || null)),
+      price_m: i.sizes ? (Number(osz.M) > 0 ? Number(osz.M) : (sz.M || null)) : null,
+      price_l: i.sizes ? (Number(osz.L) > 0 ? Number(osz.L) : (sz.L || null)) : null,
+      available: o.available !== false,
+      updated_at: new Date().toISOString(),
+    };
+  });
+  if (rows.length) {
+    await sb('cuba_menu?on_conflict=id', { method: 'POST', body: JSON.stringify(rows) });
+  }
+  const removed = Object.keys(ov).filter((id) => ov[id] && ov[id].removed);
+  for (const id of removed) {
+    await sb('cuba_menu?id=eq.' + encodeURIComponent(id), { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
   }
 }
 
@@ -216,7 +229,12 @@ const DEFAULT_AREAS = [
 
 const DEFAULT_SETTINGS = {
   shopOpen: true,
-  closedMessage: 'المطعم قافل دلوقتي — بنستقبل الطلبات من 12 الظهر لـ 2 بالليل',
+  shopMode: 'auto', // auto (حسب المواعيد) | open (مفتوح دلوقتي) | closed (مقفول دلوقتي)
+  hoursEnabled: true,
+  openAt: '15:00',
+  closeAt: '01:00',
+  closedMessage: 'المطعم قافل دلوقتي — بنستقبل الطلبات من 3 العصر لـ 1 بالليل',
+  customItems: [],
   feeModel: 'fixed', // fixed | percent | markup | none
   feeValue: 7,
   minOrder: 40,
@@ -225,14 +243,44 @@ const DEFAULT_SETTINGS = {
   updatedAt: null,
 };
 
+function cairoMinutes() {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+  const h = Number((parts.find((p) => p.type === 'hour') || {}).value) || 0;
+  const m = Number((parts.find((p) => p.type === 'minute') || {}).value) || 0;
+  return h * 60 + m;
+}
+function toMinutes(hhmm, fallback) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
+  if (!m) return fallback;
+  return Math.min(23, Number(m[1])) * 60 + Math.min(59, Number(m[2]));
+}
+function inHours(openAt, closeAt) {
+  const o = toMinutes(openAt, 15 * 60);
+  const c = toMinutes(closeAt, 60);
+  const n = cairoMinutes();
+  if (o === c) return true;
+  return o < c ? (n >= o && n < c) : (n >= o || n < c);
+}
+function computeShopOpen(s) {
+  if (s.shopMode === 'open') return true;
+  if (s.shopMode === 'closed') return false;
+  if (!s.hoursEnabled) return true;
+  return inHours(s.openAt, s.closeAt);
+}
+
 function mergeSettings(raw) {
   const s = Object.assign({}, DEFAULT_SETTINGS, raw || {});
+  if (raw && raw.shopMode === undefined && raw.shopOpen === false) s.shopMode = 'closed';
+  if (!['auto', 'open', 'closed'].includes(s.shopMode)) s.shopMode = 'auto';
+  s.hoursEnabled = s.hoursEnabled !== false;
+  if (s.closedMessage === 'المطعم قافل دلوقتي — بنستقبل الطلبات من 12 الظهر لـ 2 بالليل') s.closedMessage = DEFAULT_SETTINGS.closedMessage;
+  if (!Array.isArray(s.customItems)) s.customItems = [];
   if (!Array.isArray(s.areas)) s.areas = DEFAULT_AREAS.slice();
   if (!s.menu || typeof s.menu !== 'object') s.menu = {};
   s.feeModel = ['fixed', 'percent', 'markup', 'none'].includes(s.feeModel) ? s.feeModel : 'fixed';
   s.feeValue = Math.max(0, Number(s.feeValue) || 0);
   s.minOrder = Math.max(0, Number(s.minOrder) || 0);
-  s.shopOpen = !!s.shopOpen;
+  s.shopOpen = computeShopOpen(s);
   return s;
 }
 
@@ -257,7 +305,7 @@ async function saveSettings(patch) {
       method: 'POST',
       body: JSON.stringify([{ key: 'shop', data: next, updated_at: new Date().toISOString() }]),
     });
-    try { await syncMenuTable(next.menu); } catch (e) { /* ثانوي */ }
+    try { await syncMenuTable(next); } catch (e) { /* ثانوي */ }
     return next;
   }
   if (hasKV) {
@@ -273,10 +321,16 @@ function publicSettings(s) {
   const menu = {};
   Object.keys(s.menu || {}).forEach((id) => {
     const m = s.menu[id] || {};
-    menu[id] = { available: m.available !== false, price: m.price || null, sizes: m.sizes || null };
+    menu[id] = { available: m.available !== false, price: m.price || null, sizes: m.sizes || null, removed: !!m.removed, name: m.name || null, desc: m.desc != null ? m.desc : null, image: m.image || null };
   });
   return {
     shopOpen: s.shopOpen,
+    shopMode: s.shopMode,
+    hoursEnabled: s.hoursEnabled,
+    openAt: s.openAt,
+    closeAt: s.closeAt,
+    customItems: s.customItems,
+    updatedAt: s.updatedAt,
     closedMessage: s.closedMessage,
     feeModel: s.feeModel,
     feeValue: s.feeValue,
@@ -439,13 +493,21 @@ MENU.items.forEach((i) => { itemById[i.id] = i; });
 const addonById = {};
 ['beef', 'chicken', 'sauces'].forEach((g) => (MENU.addons[g] || []).forEach((a) => { addonById[a.id] = a; }));
 
+function effectiveItemMap(settings) {
+  const ov = (settings && settings.menu) || {};
+  const map = {};
+  MENU.items.forEach((i) => { const o = ov[i.id] || {}; if (!o.removed) map[i.id] = Object.assign({}, i, { name: o.name || i.name }); });
+  ((settings && settings.customItems) || []).forEach((c) => { const o = ov[c.id] || {}; if (!o.removed) map[c.id] = Object.assign({}, c, { name: o.name || c.name }); });
+  return map;
+}
+
 function menuEntry(settings, id) {
   const m = (settings && settings.menu && settings.menu[id]) || {};
   return { available: m.available !== false, price: m.price || null, sizes: m.sizes || null };
 }
 
-function priceLine(line, settings) {
-  const item = itemById[line.id];
+function priceLine(line, settings, imap) {
+  const item = (imap || itemById)[line.id];
   if (!item || item.soon) return null;
   const entry = menuEntry(settings, item.id);
   if (!entry.available) return { unavailable: true, name: item.name };
@@ -490,8 +552,9 @@ function calcServiceFee(settings, subtotal, itemsCount) {
 async function buildOrder(body, settings) {
   const s = settings || (await getSettings());
   const lines = [];
+  const imap = effectiveItemMap(s);
   for (const l of (body.items || [])) {
-    const priced = priceLine(l, s);
+    const priced = priceLine(l, s, imap);
     if (!priced) continue;
     if (priced.unavailable) return { error: 'الصنف "' + priced.name + '" خلص دلوقتي — شيله من السلة وجرب تاني' };
     lines.push(priced);
@@ -708,7 +771,7 @@ function clientIp(req) {
 }
 
 module.exports = {
-  sb, MENU, OWNER_EMAIL, hasKV, hasSupabase, hasStore, ADMIN_PAGE, ownerConfigured, accountsConfigured, emailConfigured, telegramConfigured,
+  sb, SB_URL, SB_KEY, MENU, OWNER_EMAIL, hasKV, hasSupabase, hasStore, ADMIN_PAGE, ownerConfigured, accountsConfigured, emailConfigured, telegramConfigured,
   saveOrder, getOrder, listOrders, listOrdersByPhone,
   getOrderByTrackToken, getOrderByTrackCode,
   getSettings, saveSettings, publicSettings, mergeSettings,

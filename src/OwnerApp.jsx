@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import MENU, { STATUS_TXT, STATUS_CLS, fmt } from './data';
+import MENU, { STATUS_TXT, STATUS_CLS, fmt, photo, applyShopMenu, baseNames } from './data';
 import {
   ownerData, ownerSetStatus, ownerLogin, ownerLogin2, ownerLogout, ownerLoggedIn,
-  ownerTestEmail, ownerTestTelegram, ownerSaveSettings, ownerDelete, ownerCustomers, ownerChangePassword,
+  ownerTestEmail, ownerTestTelegram, ownerSaveSettings, ownerDelete, ownerCustomers, ownerChangePassword, ownerUploadImage,
 } from './api';
 
 const TABS = [
@@ -154,44 +154,154 @@ function OrderCard({ order, onAction, onReject, onDelete }) {
 }
 
 // ---------- المنيو ----------
+function resizeToDataUrl(file, maxSide) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+    img.src = url;
+  });
+}
+
+const CAT_OPTIONS = [['beef', 'برجر لحمة'], ['chicken', 'برجر فراخ'], ['noodles', 'نودلز'], ['extras', 'إضافات'], ['sauces', 'صوصات']];
+
 function MenuTab({ settings, onSave }) {
   const [draft, setDraft] = useState({});
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [askDel, setAskDel] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [nf, setNf] = useState({ name: '', cat: 'beef', desc: '', price: '', sized: false, m: '', l: '' });
+  const [nfImg, setNfImg] = useState('');
   const menu = (settings && settings.menu) || {};
+  const custom = (settings && settings.customItems) || [];
 
   const items = MENU.items.filter((i) => !q || i.name.includes(q));
+  const removedBase = Object.keys(menu).filter((id) => menu[id] && menu[id].removed && baseNames[id]);
   const get = (id) => draft[id] !== undefined ? draft[id] : (menu[id] || {});
   const setField = (id, patch) => setDraft((d) => ({ ...d, [id]: { ...(d[id] !== undefined ? d[id] : (menu[id] || {})), ...patch } }));
+  const flash = (t) => { setMsg(t); setTimeout(() => setMsg(''), 3000); };
 
   const save = async () => {
     setBusy(true); setMsg('');
     const merged = { ...menu, ...draft };
     const r = await onSave({ menu: merged });
     setBusy(false);
-    if (r.error) setMsg('' + r.error);
-    else { setMsg('اتحدث المنيو'); setDraft({}); }
-    setTimeout(() => setMsg(''), 2500);
+    if (r.error) flash('' + r.error);
+    else { flash('اتحدث المنيو'); setDraft({}); }
+  };
+
+  const pickImage = async (id, file) => {
+    if (!file) return;
+    flash('بيرفع الصورة...');
+    try {
+      const dataUrl = await resizeToDataUrl(file, 900);
+      const up = await ownerUploadImage(id, dataUrl);
+      if (up.error) { flash(up.error); return; }
+      const r = await onSave({ menu: { ...menu, ...draft, [id]: { ...get(id), image: up.url } } });
+      if (r.error) flash(r.error); else { setDraft({}); flash('اتغيرت الصورة'); }
+    } catch (e) { flash('الصورة مش مقبولة'); }
+  };
+
+  const removeItem = async (it) => {
+    const isCustom = custom.some((c) => c.id === it.id);
+    const nextMenu = { ...menu, ...draft, [it.id]: { ...get(it.id), removed: true } };
+    const r = await onSave(isCustom ? { customItems: custom.filter((c) => c.id !== it.id), menu: nextMenu } : { menu: nextMenu });
+    setAskDel('');
+    if (r.error) flash(r.error); else { setDraft({}); flash('اتشال من المنيو'); }
+  };
+
+  const restore = async (id) => {
+    const cur = { ...(menu[id] || {}) }; delete cur.removed;
+    const r = await onSave({ menu: { ...menu, ...draft, [id]: cur } });
+    if (r.error) flash(r.error); else flash('اتسترجع');
+  };
+
+  const pickNewImage = async (file) => {
+    if (!file) return;
+    try {
+      const dataUrl = await resizeToDataUrl(file, 900);
+      const up = await ownerUploadImage('new', dataUrl);
+      if (up.error) { flash(up.error); return; }
+      setNfImg(up.url);
+    } catch (e) { flash('الصورة مش مقبولة'); }
+  };
+
+  const addItem = async () => {
+    if (!nf.name.trim()) { flash('اكتب اسم الصنف'); return; }
+    const sized = nf.sized && (Number(nf.m) > 0 || Number(nf.l) > 0);
+    if (!sized && !(Number(nf.price) > 0)) { flash('اكتب السعر'); return; }
+    const id = 'x-' + Date.now().toString(36);
+    const item = { id, cat: nf.cat, name: nf.name.trim(), desc: nf.desc.trim() };
+    if (sized) item.sizes = { M: Number(nf.m) || 0, L: Number(nf.l) || 0 }; else item.price = Number(nf.price);
+    const nextMenu = { ...menu, ...draft };
+    if (nfImg) nextMenu[id] = { image: nfImg };
+    setBusy(true);
+    const r = await onSave({ customItems: [...custom, item], menu: nextMenu });
+    setBusy(false);
+    if (r.error) { flash(r.error); return; }
+    setDraft({}); setAdding(false); setNf({ name: '', cat: 'beef', desc: '', price: '', sized: false, m: '', l: '' }); setNfImg('');
+    flash('اتضاف الصنف');
   };
 
   return (
     <div>
       <div className="admin-row">
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="دور على صنف" className="search" />
+        <button className="mini-btn" onClick={() => setAdding((v) => !v)}>{adding ? 'إلغاء' : '+ صنف جديد'}</button>
         <button className="big-btn small" onClick={save} disabled={busy || !Object.keys(draft).length}>{busy ? 'بيحفظ...' : 'حفظ التعديلات'}</button>
       </div>
       {msg && <div className="refresh-note">{msg}</div>}
+
+      {adding && (
+        <div className="new-item">
+          <div className="field"><label>اسم الصنف</label><input value={nf.name} onChange={(e) => setNf({ ...nf, name: e.target.value })} maxLength={60} /></div>
+          <div className="field"><label>القسم</label>
+            <select value={nf.cat} onChange={(e) => setNf({ ...nf, cat: e.target.value })}>{CAT_OPTIONS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
+          </div>
+          <div className="field"><label>الوصف (اختياري)</label><input value={nf.desc} onChange={(e) => setNf({ ...nf, desc: e.target.value })} maxLength={200} /></div>
+          <label className="chk"><input type="checkbox" checked={nf.sized} onChange={(e) => setNf({ ...nf, sized: e.target.checked })} /> مقاسين (وسط / كبير)</label>
+          {nf.sized ? (
+            <div className="admin-row">
+              <div className="field" style={{ flex: 1 }}><label>سعر وسط</label><input type="number" value={nf.m} onChange={(e) => setNf({ ...nf, m: e.target.value })} /></div>
+              <div className="field" style={{ flex: 1 }}><label>سعر كبير</label><input type="number" value={nf.l} onChange={(e) => setNf({ ...nf, l: e.target.value })} /></div>
+            </div>
+          ) : (
+            <div className="field"><label>السعر (جنيه)</label><input type="number" value={nf.price} onChange={(e) => setNf({ ...nf, price: e.target.value })} /></div>
+          )}
+          <div className="admin-row">
+            {nfImg && <img src={nfImg} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: 'cover' }} />}
+            <label className="mini-btn" style={{ cursor: 'pointer' }}>{nfImg ? 'غيّر الصورة' : '📷 اختار صورة'}
+              <input type="file" accept="image/jpeg,image/png,image/webp" style={{ display: 'none' }} onChange={(e) => pickNewImage(e.target.files && e.target.files[0])} />
+            </label>
+            <button className="big-btn small" onClick={addItem} disabled={busy}>ضيف الصنف</button>
+          </div>
+        </div>
+      )}
+
       <div className="menu-list">
         {items.map((it) => {
           const e = get(it.id);
           const avail = e.available !== false;
           return (
             <div className={'menu-row' + (avail ? '' : ' off')} key={it.id}>
-              <img src={'/assets/items/' + it.id + '.jpg'} alt="" loading="lazy" />
+              <label className="img-pick" title="غيّر الصورة">
+                <img src={photo(it.id)} alt="" loading="lazy" onError={(ev) => { ev.currentTarget.style.visibility = 'hidden'; }} />
+                <input type="file" accept="image/jpeg,image/png,image/webp" style={{ display: 'none' }} onChange={(ev) => pickImage(it.id, ev.target.files && ev.target.files[0])} />
+                <span className="img-edit">📷</span>
+              </label>
               <div className="mi">
                 <b>{it.name}</b>
-                <small>{it.sizes ? 'وسط / كبير' : 'سعر ثابت'}</small>
+                <small>{it.sizes ? 'وسط / كبير' : 'سعر ثابت'}{it.id.startsWith('x-') ? ' · صنف جديد' : ''}</small>
               </div>
               {it.sizes ? (
                 <div className="prices">
@@ -208,11 +318,28 @@ function MenuTab({ settings, onSave }) {
               <button className={'toggle' + (avail ? ' on' : '')} onClick={() => setField(it.id, { available: !avail })}>
                 {avail ? 'متاح' : 'خلص'}
               </button>
+              {askDel === it.id ? (
+                <>
+                  <button className="cancel" onClick={() => removeItem(it)}>أيوه شيله</button>
+                  <button className="mini-btn" onClick={() => setAskDel('')}>لأ</button>
+                </>
+              ) : (
+                <button className="mini-btn" onClick={() => setAskDel(it.id)} title="شيل من المنيو">🗑</button>
+              )}
             </div>
           );
         })}
       </div>
-      <div className="refresh-note">سيب السعر فاضي يعني السعر الأصلي. التعديلات بتتحفظ لما تدوس "حفظ التعديلات".</div>
+      <div className="refresh-note">سيب السعر فاضي يعني السعر الأصلي. التعديلات بتتحفظ لما تدوس "حفظ التعديلات". تغيير الصورة وإضافة وحذف صنف بيتحفظوا على طول.</div>
+
+      {removedBase.length > 0 && (
+        <div style={{ marginTop: 14 }}>
+          <div className="refresh-note">أصناف اتشالت:</div>
+          {removedBase.map((id) => (
+            <div className="area-row" key={id}><span style={{ flex: 1 }}>{baseNames[id]}</span><button className="mini-btn" onClick={() => restore(id)}>استرجاع</button></div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -331,7 +458,10 @@ function AreasTab({ settings, onSave }) {
 
 // ---------- الإعدادات ----------
 function SettingsTab({ settings, onSave, flags }) {
-  const [shopOpen, setShopOpen] = useState(!!(settings && settings.shopOpen));
+  const [shopMode, setShopMode] = useState((settings && settings.shopMode) || 'auto');
+  const [hoursEnabled, setHoursEnabled] = useState(!settings || settings.hoursEnabled !== false);
+  const [openAt, setOpenAt] = useState((settings && settings.openAt) || '15:00');
+  const [closeAt, setCloseAt] = useState((settings && settings.closeAt) || '01:00');
   const [closedMessage, setClosedMessage] = useState((settings && settings.closedMessage) || '');
   const [feeModel, setFeeModel] = useState((settings && settings.feeModel) || 'fixed');
   const [feeValue, setFeeValue] = useState(settings ? settings.feeValue : 7);
@@ -343,13 +473,14 @@ function SettingsTab({ settings, onSave, flags }) {
 
   useEffect(() => {
     if (!settings) return;
-    setShopOpen(!!settings.shopOpen); setClosedMessage(settings.closedMessage || '');
+    setShopMode(settings.shopMode || 'auto'); setHoursEnabled(settings.hoursEnabled !== false);
+    setOpenAt(settings.openAt || '15:00'); setCloseAt(settings.closeAt || '01:00'); setClosedMessage(settings.closedMessage || '');
     setFeeModel(settings.feeModel || 'fixed'); setFeeValue(settings.feeValue || 0); setMinOrder(settings.minOrder || 0);
   }, [settings]);
 
   const save = async () => {
     setBusy(true); setMsg('');
-    const r = await onSave({ shopOpen, closedMessage, feeModel, feeValue: Number(feeValue) || 0, minOrder: Number(minOrder) || 0 });
+    const r = await onSave({ shopMode, hoursEnabled, openAt, closeAt, closedMessage, feeModel, feeValue: Number(feeValue) || 0, minOrder: Number(minOrder) || 0 });
     setBusy(false);
     setMsg(r.error ? '' + r.error : 'اتحدثت الإعدادات');
     setTimeout(() => setMsg(''), 2500);
@@ -357,13 +488,27 @@ function SettingsTab({ settings, onSave, flags }) {
 
   return (
     <div>
-      <div className={'open-switch' + (shopOpen ? ' on' : '')}>
+      <div className={'open-switch' + (settings && settings.shopOpen ? ' on' : '')}>
         <div>
-          <b>{shopOpen ? 'المحل مفتوح — بيستقبل أوردرات' : 'المحل مقفول — الطلبات متوقفة'}</b>
-          <small>{shopOpen ? 'العميل يقدر يطلب عادي' : 'العميل هيشوف رسالة المقفول ومش هيقدر يأكد'}</small>
+          <b>{settings && settings.shopOpen ? 'المحل مفتوح دلوقتي — بيستقبل أوردرات' : 'المحل مقفول دلوقتي — الطلبات متوقفة'}</b>
+          <small>{shopMode === 'auto' ? (hoursEnabled ? 'تلقائي: بيفتح الساعة ' + openAt + ' ويقفل ' + closeAt + ' (توقيت القاهرة)' : 'تلقائي من غير مواعيد: مفتوح') : shopMode === 'open' ? 'مفتوح يدوي، بيتجاهل المواعيد لحد ما ترجّعه تلقائي' : 'مقفول يدوي، بيتجاهل المواعيد لحد ما ترجّعه تلقائي'}</small>
         </div>
-        <button className="toggle" onClick={() => setShopOpen((v) => !v)}>{shopOpen ? 'اقفل المحل' : 'افتح المحل'}</button>
       </div>
+      <div className="field">
+        <label>وضع المحل</label>
+        <div className="fee-list">
+          {[['auto', 'تلقائي حسب المواعيد', 'بيفتح ويقفل لوحده'], ['open', 'مفتوح دلوقتي', 'يدوي، يتجاهل المواعيد'], ['closed', 'مقفول دلوقتي', 'يدوي، يتجاهل المواعيد']].map(([id, title, hint]) => (
+            <div key={id} className={'fee-opt' + (shopMode === id ? ' sel' : '')} onClick={() => setShopMode(id)}>
+              <b>{title}</b><small>{hint}</small>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="admin-row">
+        <div className="field" style={{ flex: 1 }}><label>بيفتح الساعة</label><input type="time" value={openAt} onChange={(e) => setOpenAt(e.target.value)} /></div>
+        <div className="field" style={{ flex: 1 }}><label>بيقفل الساعة</label><input type="time" value={closeAt} onChange={(e) => setCloseAt(e.target.value)} /></div>
+      </div>
+      <label className="chk"><input type="checkbox" checked={hoursEnabled} onChange={(e) => setHoursEnabled(e.target.checked)} /> استخدم المواعيد في الوضع التلقائي</label>
 
       <div className="field"><label>رسالة وقت الإغلاق</label><input value={closedMessage} onChange={(e) => setClosedMessage(e.target.value)} /></div>
 
@@ -411,6 +556,17 @@ function SettingsTab({ settings, onSave, flags }) {
 
 // ---------- الكشف ----------
 function ReportTab({ orders, settings }) {
+  const model = (settings && settings.feeModel) || 'none';
+  const fv = Number(settings && settings.feeValue) || 0;
+  const shareOf = (o) => {
+    if (!fv || model === 'none') return 0;
+    const sub = o.subtotal != null ? o.subtotal : (o.total || 0);
+    const n = (o.lines || []).reduce((t, l) => t + (l.qty || 0), 0);
+    if (model === 'fixed') return Math.round(fv);
+    if (model === 'percent') return Math.round(sub * fv / 100);
+    if (model === 'markup') return Math.round(fv * n);
+    return 0;
+  };
   const now = Date.now();
   const dayMs = 24 * 3600 * 1000;
   const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
@@ -423,8 +579,9 @@ function ReportTab({ orders, settings }) {
     const list = orders.filter((o) => new Date(o.createdAt).getTime() >= from && o.status !== 'cancelled');
     const gross = list.reduce((s, o) => s + (o.total || 0), 0);
     const items = list.reduce((s, o) => s + (o.subtotal != null ? o.subtotal : o.total || 0), 0);
-    const fees = list.reduce((s, o) => s + (o.serviceFee || 0), 0);
-    return { label, count: list.length, gross, items, fees, avg: list.length ? Math.round(gross / list.length) : 0 };
+    const recorded = list.reduce((s, o) => s + (o.serviceFee || 0), 0);
+    const fees = list.reduce((s, o) => s + shareOf(o), 0);
+    return { label, count: list.length, gross, items, fees, recorded, avg: list.length ? Math.round(gross / list.length) : 0 };
   });
   const all = orders.filter((o) => o.status !== 'cancelled');
   const topItems = {};
@@ -445,11 +602,12 @@ function ReportTab({ orders, settings }) {
             <span>أوردر</span>
             <div className="rc-line"><span>إجمالي</span><span>{r.gross} {MENU.currency}</span></div>
             <div className="rc-line"><span>متوسط الأوردر</span><span>{r.avg} {MENU.currency}</span></div>
-            <div className="rc-line hl"><span>نصيبك (رسوم)</span><span>{r.fees} {MENU.currency}</span></div>
+            <div className="rc-line hl"><span>نصيبك (النموذج الحالي)</span><span>{r.fees} {MENU.currency}</span></div>
+            {r.recorded !== r.fees && <div className="rc-line"><span>المسجل وقت الطلب</span><span>{r.recorded} {MENU.currency}</span></div>}
           </div>
         ))}
       </div>
-      <div className="refresh-note">نصيبك = مجموع رسوم الخدمة المسجلة على كل أوردر وقت الطلب (النموذج الحالي: {settings && settings.feeModel === 'percent' ? settings.feeValue + '%' : settings && settings.feeModel === 'fixed' ? settings.feeValue + ' جنيه/أوردر' : settings && settings.feeModel === 'markup' ? 'زيادة على الأصناف' : 'من غير رسوم'})</div>
+      <div className="refresh-note">نصيبك بيتحسب على كل أوردرات الفترة بالنموذج الحالي، فبيتغير لما تغير الطريقة. اللي العميل دفعه فعلاً في أوردر قديم بيفضل زي ما اتسجل وقت الطلب (سطر المسجل وقت الطلب). النموذج الحالي: {settings && settings.feeModel === 'percent' ? settings.feeValue + '%' : settings && settings.feeModel === 'fixed' ? settings.feeValue + ' جنيه/أوردر' : settings && settings.feeModel === 'markup' ? 'زيادة على الأصناف' : 'من غير رسوم'})</div>
 
       <h4 style={{ marginTop: 18 }}>الأكثر طلبًا</h4>
       <div className="top-list">
@@ -513,10 +671,12 @@ function Login({ onDone }) {
 
 // ---------- اللوحة ----------
 function Admin({ who, onLogout }) {
+  // (applyShopMenu بتتنده تحت بعد تعريف settings)
   const [tab, setTab] = useState('orders');
   const [orders, setOrders] = useState([]);
   const [settings, setSettings] = useState(null);
   const [flags, setFlags] = useState({ emailConfigured: true, telegramConfigured: true });
+  if (settings) applyShopMenu(settings);
   const [filter, setFilter] = useState('open');
   const [err, setErr] = useState('');
   const [updated, setUpdated] = useState('');

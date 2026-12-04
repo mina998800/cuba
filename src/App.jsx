@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import MENU, { fmt, photo, itemById, addonById, lineLabel, normalizePhone, STATUS_TXT } from './data';
+import MENU, { applyShopMenu, fmt, photo, itemById, addonById, lineLabel, normalizePhone, STATUS_TXT } from './data';
 import { createOrder, trackByToken, trackByPhoneCode, getSettings } from './api';
 import IntroVideo from './IntroVideo';
 
@@ -529,8 +529,10 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
-    getSettings().then((st) => { if (alive) setShop(st); });
-    return () => { alive = false; };
+    const loadShop = () => getSettings().then((st) => { if (alive) { applyShopMenu(st); setShop(st); } });
+    loadShop();
+    const shopTimer = setInterval(loadShop, 60000);
+    return () => { alive = false; clearInterval(shopTimer); };
   }, []);
 
   useEffect(() => {

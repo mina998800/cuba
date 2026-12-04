@@ -1,10 +1,36 @@
 import MENU from '../menu-data.json';
 
 export default MENU;
-export const photo = (id) => `/assets/items/${id}.jpg`;
+const BASE_ITEMS = MENU.items.slice();
+export const baseNames = Object.fromEntries(BASE_ITEMS.map((i) => [i.id, i.name]));
+let imageMap = {};
+export const photo = (id) => imageMap[id] || `/assets/items/${id}.jpg`;
 export const fmt = (n) => `${n} ${MENU.currency}`;
 
 export const itemById = Object.fromEntries(MENU.items.map((i) => [i.id, i]));
+
+// بيطبق تعديلات صاحب المحل (اسم/وصف/صورة/حذف/أصناف جديدة) على المنيو الأساسي
+export function applyShopMenu(shop) {
+  if (!shop) return;
+  const ov = shop.menu || {};
+  const items = [];
+  BASE_ITEMS.forEach((i) => {
+    const o = ov[i.id] || {};
+    if (o.removed) return;
+    items.push({ ...i, name: o.name || i.name, desc: o.desc != null ? o.desc : i.desc });
+  });
+  (shop.customItems || []).forEach((c) => {
+    const o = ov[c.id] || {};
+    if (o.removed) return;
+    items.push({ ...c, name: o.name || c.name, desc: o.desc != null ? o.desc : c.desc });
+  });
+  imageMap = {};
+  items.forEach((i) => { const img = (ov[i.id] || {}).image || i.image; if (img) imageMap[i.id] = img; });
+  MENU.items.length = 0;
+  items.forEach((i) => MENU.items.push(i));
+  Object.keys(itemById).forEach((k) => { delete itemById[k]; });
+  items.forEach((i) => { itemById[i.id] = i; });
+}
 export const addonById = Object.fromEntries(
   ['beef', 'chicken', 'sauces'].flatMap((g) => MENU.addons[g] || []).map((a) => [a.id, a])
 );

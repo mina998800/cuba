@@ -596,3 +596,10 @@ img { user-select: none; }
 
 .pw-box input { background: var(--card-2); border: 1px solid var(--line); color: var(--ink); border-radius: 12px; padding: 12px; font-size: 14px; font-weight: 700; outline: none; min-width: 0; }
 .pw-box h3 { color: var(--ink); }
+
+.img-pick { position: relative; flex: 0 0 auto; cursor: pointer; }
+.img-pick .img-edit { position: absolute; bottom: -4px; left: -4px; background: var(--card-2); border: 1px solid var(--line); border-radius: 999px; font-size: 11px; padding: 2px 4px; }
+.menu-row .cancel, .area-row .cancel { font-size: 12px; }
+.new-item { display: grid; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin: 10px 0; }
+.new-item select, .field select, .field input[type=time] { background: var(--card-2); border: 1px solid var(--line); color: var(--ink); border-radius: 10px; padding: 10px; font-size: 14px; font-weight: 700; outline: none; }
+.chk { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: var(--ink-2); margin: 6px 0 12px; }

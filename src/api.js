@@ -310,3 +310,12 @@ export async function ownerChangePassword(current, next) {
     return { ok: true };
   } catch (e) { return { error: 'مفيش اتصال' }; }
 }
+
+export async function ownerUploadImage(id, dataUrl) {
+  try {
+    const r = await fetch('/api/admin-data', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ id, dataUrl }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: j.error || 'مش قادر أرفع الصورة' };
+    return { ok: true, url: j.url };
+  } catch (e) { return { error: 'مفيش اتصال' }; }
+}
