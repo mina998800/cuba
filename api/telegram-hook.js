@@ -20,8 +20,35 @@ module.exports = async function handler(req, res) {
     return lib.json(res, 400, { error: 'bad json' });
   }
 
+  // البوت اتضاف لجروب؟ نسجّله. لو اللي ضافه هو صاحب البوت (نفس رقم شاته الخاص) يتفعّل لوحده.
+  const mcm = update.my_chat_member;
+  const grp = mcm ? mcm.chat : (update.message && update.message.chat);
+  if (grp && (grp.type === 'group' || grp.type === 'supergroup')) {
+    const joined = mcm ? ['member', 'administrator'].includes(mcm.new_chat_member && mcm.new_chat_member.status) : true;
+    const who = mcm ? mcm.from : (update.message && update.message.from);
+    const st = await lib.getTgState();
+    st.seen = st.seen || {};
+    st.seen[String(grp.id)] = { title: String(grp.title || '').slice(0, 80), type: grp.type, byUserId: who && who.id, joined, at: new Date().toISOString() };
+    if (mcm && joined && who && String(who.id) === lib.TG_CHAT && String(st.groupId || '') !== String(grp.id)) {
+      st.groupId = String(grp.id);
+      await lib.tgApi('sendMessage', { chat_id: grp.id, text: '✅ كوبا برجر: الجروب ده اتفعّل لاستقبال الأوردرات. أي حد من الجروب يقدر يدوس أزرار التأكيد.' }).catch(function () {});
+    }
+    await lib.setTgState(st);
+    return lib.json(res, 200, { ok: true, group: true });
+  }
+  if (mcm) return lib.json(res, 200, { ok: true, ignored: true });
+
   const cq = update.callback_query;
   if (!cq) return lib.json(res, 200, { ok: true, ignored: true });
+
+  // الضغطات تتقبل بس من شات صاحب البوت أو الجروب المفعّل
+  const allowed = await lib.tgTargets();
+  const cqChat = cq.message && cq.message.chat && String(cq.message.chat.id);
+  if (!cqChat || !allowed.includes(cqChat)) {
+    await lib.tgApi('answerCallbackQuery', { callback_query_id: cq.id, text: 'مش مسموح' }).catch(function () {});
+    return lib.json(res, 200, { ok: true, ignored: true });
+  }
+  const tapper = [cq.from && cq.from.first_name, cq.from && cq.from.last_name].filter(Boolean).join(' ').slice(0, 40);
 
   const data = String(cq.data || '');
   const parts = data.split(':');
@@ -47,7 +74,7 @@ module.exports = async function handler(req, res) {
 
   order.status = status;
   if (status === 'out') order.etaMinutes = order.etaMinutes || 30;
-  order.history.push({ status, at: new Date().toISOString(), by: 'telegram', source: 'telegram' });
+  order.history.push({ status, at: new Date().toISOString(), by: 'telegram' + (tapper ? ':' + tapper : ''), source: 'telegram' });
   await lib.updateOrder(order);
 
   await lib.tgApi('answerCallbackQuery', { callback_query_id: cq.id, text: 'تم: ' + LABEL[status] }).catch(function () {});

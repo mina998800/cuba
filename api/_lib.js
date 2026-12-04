@@ -779,6 +779,27 @@ async function tgApi(method, payload) {
   return { ok: true, result: j.result };
 }
 
+
+// ===== أهداف تليجرام: شات صاحب البوت (TELEGRAM_CHAT_ID) + جروب اختياري متخزن في Supabase (cuba_settings key=telegram) =====
+async function getTgState() {
+  if (!hasSupabase) return { groupId: null, seen: {} };
+  try {
+    const rows = await sb('cuba_settings?key=eq.telegram&select=data&limit=1');
+    const d = rows && rows[0] ? rows[0].data : null;
+    return Object.assign({ groupId: null, seen: {} }, d || {});
+  } catch (e) { return { groupId: null, seen: {} }; }
+}
+async function setTgState(st) {
+  if (!hasSupabase) return;
+  await sb('cuba_settings?on_conflict=key', { method: 'POST', body: JSON.stringify([{ key: 'telegram', data: st, updated_at: new Date().toISOString() }]) });
+}
+async function tgTargets() {
+  const st = await getTgState();
+  const ids = [TG_CHAT];
+  if (st.groupId && String(st.groupId) !== TG_CHAT) ids.push(String(st.groupId));
+  return ids;
+}
+
 async function sendTelegramOrder(order, baseUrl) {
   if (process.env.CUBA_NO_TELEGRAM === '1') return { ok: false, skipped: 'disabled' };
   if (!telegramConfigured) return { ok: false, skipped: 'not-configured' };
@@ -788,34 +809,36 @@ async function sendTelegramOrder(order, baseUrl) {
     `الموبايل: 0${order.customer.phone}\n\n` +
     order.lines.map((l) => `${l.qty} × ${l.label}`).join('\n') +
     `\n\nالإجمالي: ${order.total} جنيه`;
-  try {
-    return await tgApi('sendMessage', {
-      chat_id: TG_CHAT,
-      text,
-      disable_web_page_preview: true,
-      reply_markup: {
-        inline_keyboard: [[
-          { text: '✅ تأكيد', callback_data: 'ok:' + order.id },
-          { text: '❌ رفض', callback_data: 'no:' + order.id },
-        ], [
-          { text: '🛵 خرج للتوصيل', callback_data: 'out:' + order.id },
-          { text: '✅ اتسلم', callback_data: 'done:' + order.id },
-        ]],
-      },
-    });
-  } catch (e) {
-    return { ok: false, error: String((e && e.message) || e) };
+  const markup = {
+    inline_keyboard: [[
+      { text: '✅ تأكيد', callback_data: 'ok:' + order.id },
+      { text: '❌ رفض', callback_data: 'no:' + order.id },
+    ], [
+      { text: '🛵 خرج للتوصيل', callback_data: 'out:' + order.id },
+      { text: '✅ اتسلم', callback_data: 'done:' + order.id },
+    ]],
+  };
+  const targets = await tgTargets();
+  let first = null; let okCount = 0; let lastErr = null;
+  for (const chat of targets) {
+    try {
+      const r = await tgApi('sendMessage', { chat_id: chat, text, disable_web_page_preview: true, reply_markup: markup });
+      if (r && r.ok !== false) okCount++;
+      if (!first) first = r;
+    } catch (e) { lastErr = String((e && e.message) || e); }
   }
+  if (okCount) return Object.assign({}, first || {}, { ok: true, sentTo: okCount });
+  return { ok: false, error: lastErr || 'send failed' };
 }
 
 async function sendTelegramTest() {
   if (process.env.CUBA_NO_TELEGRAM === '1') return { ok: false, skipped: 'disabled' };
   if (!telegramConfigured) return { ok: false, skipped: 'not-configured' };
-  try {
-    return await tgApi('sendMessage', { chat_id: TG_CHAT, text: '✅ تجربة من موقع كوبا برجر — الإشعارات شغالة.\n' + new Date().toLocaleString('ar-EG') });
-  } catch (e) {
-    return { ok: false, error: String((e && e.message) || e) };
+  let okCount = 0; let lastErr = null; let res = null;
+  for (const chat of await tgTargets()) {
+    try { res = await tgApi('sendMessage', { chat_id: chat, text: '✅ تجربة من موقع كوبا برجر — الإشعارات شغالة.\n' + new Date().toLocaleString('ar-EG') }); okCount++; } catch (e) { lastErr = String((e && e.message) || e); }
   }
+  return okCount ? Object.assign({}, res || {}, { ok: true, sentTo: okCount }) : { ok: false, error: lastErr || 'send failed' };
 }
 
 // ---------- أدوات ----------
@@ -849,3 +872,7 @@ module.exports = {
   json, clientIp, updateOrder, maskPhone, maskAddress, newTrackCode,
 };
 module.exports.advanceOrder = advanceOrder;
+module.exports.getTgState = getTgState;
+module.exports.setTgState = setTgState;
+module.exports.tgTargets = tgTargets;
+module.exports.TG_CHAT = TG_CHAT;
