@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import MENU, { STATUS_TXT, STATUS_CLS, fmt } from './data';
 import {
   ownerData, ownerSetStatus, ownerLogin, ownerLogin2, ownerLogout, ownerLoggedIn,
-  ownerTestEmail, ownerTestTelegram, ownerSaveSettings, ownerDelete, ownerCustomers,
+  ownerTestEmail, ownerTestTelegram, ownerSaveSettings, ownerDelete, ownerCustomers, ownerChangePassword,
 } from './api';
 
 const TABS = [
@@ -213,6 +213,35 @@ function MenuTab({ settings, onSave }) {
         })}
       </div>
       <div className="refresh-note">سيب السعر فاضي يعني السعر الأصلي. التعديلات بتتحفظ لما تدوس "حفظ التعديلات".</div>
+    </div>
+  );
+}
+
+// ---------- تغيير الباسورد ----------
+function PasswordBox() {
+  const [cur, setCur] = useState('');
+  const [nw, setNw] = useState('');
+  const [nw2, setNw2] = useState('');
+  const [msg, setMsg] = useState('');
+  const [ok, setOk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setOk(false);
+    if (nw !== nw2) { setMsg('الباسورد الجديد مش متطابق'); return; }
+    setBusy(true); setMsg('');
+    const r = await ownerChangePassword(cur, nw);
+    setBusy(false);
+    if (r.ok) { setOk(true); setMsg('اتغير الباسورد. استخدمه في الدخول الجاي.'); setCur(''); setNw(''); setNw2(''); }
+    else setMsg(r.error);
+  };
+  return (
+    <div className="pw-box" style={{ marginTop: 24, display: 'grid', gap: 8, maxWidth: 420 }}>
+      <h3 style={{ margin: 0 }}>تغيير الباسورد</h3>
+      <input type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} placeholder="الباسورد الحالي" />
+      <input type="password" autoComplete="new-password" value={nw} onChange={(e) => setNw(e.target.value)} placeholder="الباسورد الجديد (8 حروف على الأقل)" />
+      <input type="password" autoComplete="new-password" value={nw2} onChange={(e) => setNw2(e.target.value)} placeholder="أكد الباسورد الجديد" />
+      <button className="big-btn small" onClick={save} disabled={busy || !cur || !nw}>{busy ? 'بيغير...' : 'غيّر الباسورد'}</button>
+      {msg && <div className={ok ? 'refresh-note' : 'form-err'}>{msg}</div>}
     </div>
   );
 }
@@ -584,6 +613,7 @@ function Admin({ who, onLogout }) {
       {tab === 'customers' && <CustomersTab />}
       {tab === 'areas' && settings && <AreasTab settings={settings} onSave={saveSettings} />}
       {tab === 'settings' && settings && <SettingsTab settings={settings} onSave={saveSettings} flags={flags} />}
+      {tab === 'settings' && <PasswordBox />}
       {tab === 'report' && <ReportTab orders={orders} settings={settings} />}
     </main>
   );

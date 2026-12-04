@@ -352,18 +352,38 @@ function hashPassword(p) {
 function checkOwnerKey(key) {
   return OWNER_KEY.length >= 6 && !!key && safeEqual(String(key), OWNER_KEY);
 }
+// باسوردات اتغيرت من صفحة الإدارة بتتخزن مشفرة (scrypt) في Supabase وبتغلب على متغيرات Vercel
+async function getAuthOverrides() {
+  if (!hasSupabase) return {};
+  try {
+    const rows = await sb('cuba_settings?key=eq.auth&select=data&limit=1');
+    return (rows && rows[0] && rows[0].data && rows[0].data.accounts) || {};
+  } catch (e) { return {}; }
+}
+function scryptHash(password, saltHex) {
+  return crypto.scryptSync(String(password), Buffer.from(saltHex, 'hex'), 32).toString('hex');
+}
+async function setPasswordOverride(email, password) {
+  const accounts = await getAuthOverrides();
+  const salt = crypto.randomBytes(16).toString('hex');
+  accounts[email] = { salt, hash: scryptHash(password, salt), changedAt: new Date().toISOString() };
+  await sb('cuba_settings?on_conflict=key', {
+    method: 'POST',
+    body: JSON.stringify([{ key: 'auth', data: { accounts }, updated_at: new Date().toISOString() }]),
+  });
+}
 // بترجع الحساب لو البيانات صح، أو null
-function checkLogin(email, password) {
+async function checkLogin(email, password) {
   const e = String(email || '').trim().toLowerCase();
   const p = String(password || '');
   if (!e || !p) return null;
-  const hash = hashPassword(p);
-  for (const acc of ACCOUNTS) {
-    if (acc.email === e && safeEqual(hash, hashPassword(acc.password))) {
-      return { email: acc.email, name: acc.name, role: acc.role };
-    }
+  const acc = ACCOUNTS.find((a) => a.email === e);
+  if (!acc) return null;
+  const ov = (await getAuthOverrides())[e];
+  if (ov && ov.salt && ov.hash) {
+    return safeEqual(scryptHash(p, ov.salt), ov.hash) ? { email: acc.email, name: acc.name, role: acc.role } : null;
   }
-  return null;
+  return safeEqual(hashPassword(p), hashPassword(acc.password)) ? { email: acc.email, name: acc.name, role: acc.role } : null;
 }
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -695,7 +715,7 @@ module.exports = {
   normalizePhone, isValidEgyptianPhone, rateLimitOk,
   buildOrder, publicOrder, sendOwnerEmail, sendTestEmail,
   sendTelegramOrder, sendTelegramTest, tgApi,
-  checkOwnerKey, checkLogin, makeSession, readSession, verifySession, signAction, verifyAction,
+  checkOwnerKey, checkLogin, setPasswordOverride, makeSession, readSession, verifySession, signAction, verifyAction,
   bearerToken, requireOwner, baseUrlOf, orderText,
   json, clientIp, updateOrder, maskPhone, maskAddress, newTrackCode,
 };

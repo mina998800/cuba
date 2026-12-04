@@ -299,3 +299,14 @@ export async function ownerCustomers() {
     return { customers: j.customers || [] };
   } catch (e) { return { error: 'مفيش اتصال', customers: [] }; }
 }
+
+export async function ownerChangePassword(current, next) {
+  try {
+    const r = await fetch('/api/change-password', {
+      method: 'POST', headers: authHeaders(), body: JSON.stringify({ current, next }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: j.error || 'مش قادر أغير الباسورد' };
+    return { ok: true };
+  } catch (e) { return { error: 'مفيش اتصال' }; }
+}

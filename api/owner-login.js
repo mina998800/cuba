@@ -23,7 +23,7 @@ module.exports = async function handler(req, res) {
     return lib.json(res, 200, { ok: true, token: lib.makeSession({ email: 'key', name: 'صاحب المطعم', role: 'owner' }) });
   }
 
-  const acc = lib.checkLogin(body.email, body.password);
+  const acc = await lib.checkLogin(body.email, body.password);
   if (!acc) return lib.json(res, 401, { error: 'الإيميل أو كلمة السر غلط' });
   return lib.json(res, 200, { ok: true, token: lib.makeSession(acc), name: acc.name, role: acc.role, email: acc.email });
 };
