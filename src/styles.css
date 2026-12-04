@@ -593,3 +593,6 @@ img { user-select: none; }
   background: rgba(239,68,68,0.12); border-bottom: 1px solid rgba(239,68,68,0.4);
   color: #fca5a5; text-align: center; font-size: 13px; font-weight: 800; padding: 10px 16px;
 }
+
+.pw-box input { background: var(--card-2); border: 1px solid var(--line); color: var(--ink); border-radius: 12px; padding: 12px; font-size: 14px; font-weight: 700; outline: none; min-width: 0; }
+.pw-box h3 { color: var(--ink); }
