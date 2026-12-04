@@ -14,7 +14,7 @@ module.exports = async function handler(req, res) {
   if (token) {
     const order = await lib.getOrderByTrackToken(token);
     if (!order) return lib.json(res, 404, { error: 'لينك المتابعة مش صحيح أو الأوردر مش موجود' });
-    return lib.json(res, 200, { orders: [lib.publicOrder(order)], demo: !lib.hasKV });
+    return lib.json(res, 200, { orders: [lib.publicOrder(order)], demo: !lib.hasStore });
   }
 
   const phone = lib.normalizePhone(req.query.phone || '');
@@ -29,8 +29,8 @@ module.exports = async function handler(req, res) {
   const order = await lib.getOrderByTrackCode(code);
   // لازم الرقم والكود يكونوا لنفس الأوردر — مفيش أي معلومات لو الكود مش مطابق
   if (!order || !order.customer || order.customer.phone !== phone) {
-    return lib.json(res, 200, { orders: [], demo: !lib.hasKV });
+    return lib.json(res, 200, { orders: [], demo: !lib.hasStore });
   }
 
-  return lib.json(res, 200, { orders: [lib.publicOrder(order)], demo: !lib.hasKV });
+  return lib.json(res, 200, { orders: [lib.publicOrder(order)], demo: !lib.hasStore });
 };

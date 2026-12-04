@@ -5,7 +5,7 @@ const lib = require('./_lib');
 module.exports = async function handler(req, res) {
   if (req.method === 'GET') {
     const s = await lib.getSettings();
-    return lib.json(res, 200, Object.assign({ demo: !lib.hasKV }, lib.publicSettings(s)));
+    return lib.json(res, 200, Object.assign({ demo: !lib.hasStore }, lib.publicSettings(s)));
   }
 
   if (req.method === 'PUT' || req.method === 'POST') {

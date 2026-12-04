@@ -17,7 +17,7 @@ module.exports = async function handler(req, res) {
     const settings = await lib.getSettings();
     return lib.json(res, 200, {
       orders,
-      demo: !lib.hasKV,
+      demo: !lib.hasStore,
       ownerEmail: lib.OWNER_EMAIL,
       emailConfigured: lib.emailConfigured,
       telegramConfigured: lib.telegramConfigured,
@@ -81,7 +81,7 @@ module.exports = async function handler(req, res) {
     area: order.area,
     trackCode: order.trackCode,
     trackToken: order.trackToken,
-    demo: !lib.hasKV,
+    demo: !lib.hasStore,
     emailSent: !!email.ok,
     telegramSent: !!tg.ok,
   });
