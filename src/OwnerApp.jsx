@@ -3,12 +3,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import MENU, { STATUS_TXT, STATUS_CLS, fmt } from './data';
 import {
   ownerData, ownerSetStatus, ownerLogin, ownerLogin2, ownerLogout, ownerLoggedIn,
-  ownerTestEmail, ownerTestTelegram, ownerSaveSettings,
+  ownerTestEmail, ownerTestTelegram, ownerSaveSettings, ownerDelete, ownerCustomers,
 } from './api';
 
 const TABS = [
   ['orders', 'الأوردرات'],
   ['menu', 'المنيو'],
+  ['customers', 'العملاء'],
   ['areas', 'المناطق'],
   ['settings', 'الإعدادات'],
   ['report', 'الكشف'],
@@ -61,7 +62,8 @@ function CopyBtn({ text, label }) {
 }
 
 // ---------- الأوردرات ----------
-function OrderCard({ order, onAction, onReject }) {
+function OrderCard({ order, onAction, onReject, onDelete }) {
+  const [confirmDel, setConfirmDel] = useState(false);
   const [eta, setEta] = useState(30);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
@@ -134,6 +136,19 @@ function OrderCard({ order, onAction, onReject }) {
           {(order.status === 'delivered' || order.status === 'cancelled') && <span style={{ color: 'var(--muted)', fontSize: 13 }}>الطلب ده خلص</span>}
         </div>
       )}
+      {onDelete && (
+        <div className="actions" style={{ marginTop: 8 }}>
+          {confirmDel ? (
+            <>
+              <span style={{ fontSize: 13, color: 'var(--muted)' }}>مسح نهائي من القاعدة؟</span>
+              <button className="cancel" onClick={async () => { const r = await onDelete(order.id); if (r && r.error) { setFlash('خطأ: ' + r.error); setConfirmDel(false); } }}>أيوه امسح</button>
+              <button className="mini-btn" onClick={() => setConfirmDel(false)}>لأ</button>
+            </>
+          ) : (
+            <button className="mini-btn" onClick={() => setConfirmDel(true)}>🗑 حذف الأوردر</button>
+          )}
+        </div>
+      )}
     </motion.div>
   );
 }
@@ -198,6 +213,48 @@ function MenuTab({ settings, onSave }) {
         })}
       </div>
       <div className="refresh-note">سيب السعر فاضي يعني السعر الأصلي. التعديلات بتتحفظ لما تدوس "حفظ التعديلات".</div>
+    </div>
+  );
+}
+
+// ---------- العملاء ----------
+function CustomersTab() {
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState('');
+  const [ask, setAsk] = useState('');
+  const load = async () => {
+    const r = await ownerCustomers();
+    setRows(r.customers); setErr(r.error || '');
+  };
+  useEffect(() => { load(); }, []);
+  const del = async (phone) => {
+    const r = await ownerDelete('customer', phone);
+    if (r.ok) { setAsk(''); load(); } else { setErr(r.error); setAsk(''); }
+  };
+  return (
+    <div>
+      <p className="sub">بيانات العملاء المحفوظة من الأوردرات (الاسم، الموبايل، العنوان). المسح هنا بيمسح بيانات العميل من جدول العملاء بس، والأوردرات القديمة بتتمسح من تاب الأوردرات.</p>
+      {err && <div className="form-err">{err}</div>}
+      {rows && rows.length === 0 && <div className="empty-note">مفيش عملاء لسه</div>}
+      <div className="area-list">
+        {(rows || []).map((c) => (
+          <div className="area-row" key={c.phone} style={{ flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 180 }}>
+              <strong>{c.name || '—'}</strong> · <span dir="ltr">{c.phone}</span>
+              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{c.address || ''}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{c.orders_count || 0} أوردر · {fmt(Number(c.total_spent) || 0)}</div>
+            </div>
+            {ask === c.phone ? (
+              <>
+                <button className="cancel" onClick={() => del(c.phone)}>أيوه امسح</button>
+                <button className="mini-btn" onClick={() => setAsk('')}>لأ</button>
+              </>
+            ) : (
+              <button className="mini-btn" onClick={() => setAsk(c.phone)}>🗑 حذف</button>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -469,6 +526,12 @@ function Admin({ who, onLogout }) {
     return r;
   };
 
+  const deleteOrder = async (id) => {
+    const r = await ownerDelete('order', id);
+    if (r.ok) setOrders((os) => os.filter((o) => o.id !== id));
+    return r;
+  };
+
   const saveSettings = async (patch) => {
     const r = await ownerSaveSettings(patch);
     if (r.ok && r.settings) setSettings(r.settings);
@@ -512,12 +575,13 @@ function Admin({ who, onLogout }) {
           </div>
           {shown.length === 0 && <div className="empty-note">مفيش أوردرات هنا</div>}
           <AnimatePresence initial={false}>
-            {shown.map((o) => <OrderCard key={o.id} order={o} onAction={action} />)}
+            {shown.map((o) => <OrderCard key={o.id} order={o} onAction={action} onDelete={deleteOrder} />)}
           </AnimatePresence>
         </>
       )}
 
       {tab === 'menu' && settings && <MenuTab settings={settings} onSave={saveSettings} />}
+      {tab === 'customers' && <CustomersTab />}
       {tab === 'areas' && settings && <AreasTab settings={settings} onSave={saveSettings} />}
       {tab === 'settings' && settings && <SettingsTab settings={settings} onSave={saveSettings} flags={flags} />}
       {tab === 'report' && <ReportTab orders={orders} settings={settings} />}

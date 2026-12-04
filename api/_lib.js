@@ -688,7 +688,7 @@ function clientIp(req) {
 }
 
 module.exports = {
-  MENU, OWNER_EMAIL, hasKV, hasSupabase, hasStore, ADMIN_PAGE, ownerConfigured, accountsConfigured, emailConfigured, telegramConfigured,
+  sb, MENU, OWNER_EMAIL, hasKV, hasSupabase, hasStore, ADMIN_PAGE, ownerConfigured, accountsConfigured, emailConfigured, telegramConfigured,
   saveOrder, getOrder, listOrders, listOrdersByPhone,
   getOrderByTrackToken, getOrderByTrackCode,
   getSettings, saveSettings, publicSettings, mergeSettings,

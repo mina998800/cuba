@@ -278,3 +278,24 @@ export async function ownerLogin2(email, password) {
     return { ok: true, local: true };
   }
 }
+
+export async function ownerDelete(type, key) {
+  try {
+    const r = await fetch('/api/admin-data', {
+      method: 'DELETE', headers: authHeaders(),
+      body: JSON.stringify(type === 'order' ? { type, id: key } : { type, phone: key }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: j.error || 'مش قادر أمسح' };
+    return { ok: true };
+  } catch (e) { return { error: 'مفيش اتصال' }; }
+}
+
+export async function ownerCustomers() {
+  try {
+    const r = await fetch('/api/admin-data?what=customers', { headers: authHeaders() });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: j.error || 'حصل خطأ', customers: [] };
+    return { customers: j.customers || [] };
+  } catch (e) { return { error: 'مفيش اتصال', customers: [] }; }
+}
